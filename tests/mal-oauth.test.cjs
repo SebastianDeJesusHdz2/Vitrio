@@ -2,6 +2,38 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const test = require('node:test');
 const { createApi, MAL_REDIRECT } = require('../backend/api.cjs');
+const { openStore } = require('../backend/store.cjs');
+
+test('MyAnimeList search uses the catalog ID and a new anime can sync during the manual cooldown', async () => {
+  const store = openStore(':memory:');
+  const secrets = new Map([['malClient', 'fixture-client']]);
+  const node = { id: 41, title: 'Anime de prueba', num_episodes: 10 };
+  const requests = [];
+  const api = createApi(store, secrets, () => {}, async (url, options) => {
+    const endpoint = new URL(url);
+    requests.push([endpoint.pathname, options, endpoint.searchParams.get('q')]);
+    if (endpoint.pathname === '/v2/anime') return Response.json({ data: [{ node }] });
+    if (options.method === 'PATCH') return Response.json({ status: 'watching', score: 8, num_episodes_watched: 3 });
+    return Response.json({ data: [] });
+  });
+
+  const { data: [result] } = await api.search('anime', node.title);
+  assert.equal(result.externalId, '41');
+  assert.equal(requests[0][1].headers['X-MAL-CLIENT-ID'], 'fixture-client');
+  assert.equal(requests[0][2], node.title);
+  secrets.set('malToken', { account: '42', name: 'Fixture', access: 'fixture-access', expiry: Date.now() + 3600000 });
+  await api.search('anime', 'otro título');
+  assert.equal(requests[1][1].headers.Authorization, 'Bearer fixture-access');
+  store.put('config', 'malSync', { account: '42', at: Date.now() });
+
+  const item = store.saveItem({ ...result, status: 'watching', score: 8, watched: 3 });
+  api.saveProgress(item);
+  assert.equal((await api.sync(true)).pushed, 1);
+  assert.equal(item.id, 'anime:mal:41');
+  assert.equal(requests[3][0], '/v2/anime/41/my_list_status');
+  assert.equal(requests[3][1].body.get('num_watched_episodes'), '3');
+  assert.deepEqual(store.all('pending'), []);
+});
 
 test('MyAnimeList Web sends the secret only to the token endpoint for both grants', async ({ mock }) => {
   const data = new Map();

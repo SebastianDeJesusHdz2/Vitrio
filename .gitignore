@@ -6,3 +6,5 @@ release/
 .env*
 local/
 playnite-export.json
+credentials.bin
+library-id.txt

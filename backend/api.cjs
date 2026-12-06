@@ -144,9 +144,11 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     const key = type + ':search:' + term.toLocaleLowerCase('es-MX');
     if (type === 'anime') {
       return cached('mal', key, day, async () => {
-        const client = requireSecret('malClient', 'Agrega el ID de cliente de MyAnimeList en Configuración.');
-        const result = await request('mal', 'https://api.myanimelist.net/v2/anime?' + query({ q: term, limit: '20', fields: malFields }), { headers: { 'X-MAL-CLIENT-ID': client } });
-        return collection(result.data).map(({ node }) => malItem(node));
+        const path = 'anime?' + query({ q: term, limit: '20', fields: malFields });
+        const result = account() ? await malAuthorized(path) : await request('mal', 'https://api.myanimelist.net/v2/' + path, {
+          headers: { 'X-MAL-CLIENT-ID': requireSecret('malClient', 'Agrega el ID de cliente de MyAnimeList en Configuración.') },
+        });
+        return collection(result.data).filter((entry) => entry?.node?.id && entry.node.title).map(({ node }) => malItem(node));
       });
     }
     if (!['movie', 'series'].includes(type)) throw Error('Apartado inválido.');
@@ -332,7 +334,8 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     const current = account();
     if (!current) throw Error('Conecta una cuenta de MyAnimeList antes de sincronizar.');
     const last = store.get('config', 'malSync');
-    if (last?.account === current.id && Date.now() - last.at < (force ? 60000 : 6 * hour)) return { unchanged: true };
+    const hasPending = force && store.all('pending').some((entry) => entry.account === current.id && !entry.conflict);
+    if (!hasPending && last?.account === current.id && Date.now() - last.at < (force ? 60000 : 6 * hour)) return { unchanged: true };
     const remote = new Map();
     let offset = 0;
     for (let pageIndex = 0; pageIndex < 250; pageIndex += 1) {

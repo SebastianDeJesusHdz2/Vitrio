@@ -3,6 +3,7 @@
  import {icons} from './icons.js';
  import art from './demo-art.png';
  import {convertOffer} from './currency.mjs';
+ import {markThrough,seriesProgress} from './series-progress.mjs';
  const nav=[['game','Videojuegos','Tu colección y precios de juegos.'],['anime','Anime','Tu lista, tus episodios y calificaciones.'],['movie','Cine','Tus películas vistas, pendientes y listas.'],['series','Series','Tu progreso por temporada.']];
  const states={pending:'Pendiente',watching:'En curso',finished:'Terminada',on_hold:'En pausa',dropped:'Abandonada'};
  const providers={mal:'MyAnimeList',tmdb:'TMDB',omdb:'OMDb',tvmaze:'TVmaze',prices:'SuperDuperBundle',cheapshark:'CheapShark',exchange:'Frankfurter'};
@@ -14,6 +15,7 @@
  let page=$state('game'),query=$state(''),filter=$state(''),listId=$state('');
  let shop=$state(''), settingsSection=$state('appearance'), exchange=$state(null);
  let result=$state(null),offerIndex=$state(0),edit=$state(null),season=$state(1),episodes=$state(null);
+ const progress=$derived(seriesProgress(edit));
  let learnedCovers=$state({}), brokenCovers=$state({});
  const requestedCovers=new Set();
  let modal=$state(''),listName=$state(''),exportList=$state(''),covers=$state(false);
@@ -81,8 +83,18 @@
   return window.vitrio?.onLibraryChange(()=>load().catch(e=>toast(e.message,true)));
  });
  function setting(values){run('Guardando',async()=>{await call('settings-save',values);await load();if(values.currency&&result?.provider==='prices')void updateExchange(result.data);});}
- function open(value={}){edit={type:page,title:query.trim(),status:'pending',year:0,score:0,episodes:[],episodeCounts:{},...value};season=1;episodes=null;}
- function save(){run('Guardando',async()=>{const saved=await call('item-save',$state.snapshot(edit));close();await load();toast('Ficha guardada');if(saved.provider==='mal'&&db.account&&!db.settings.offline)setTimeout(()=>sync(true,false),350);});}
+ function open(value={}){edit={type:page,title:query.trim(),status:'pending',year:0,score:0,episodes:[],episodeCounts:{},...value};season=value.type==='series'?seriesProgress(value).lastSeason||1:1;episodes=null;}
+ function save(){run('Guardando',async()=>{
+  const draft=$state.snapshot(edit);
+  const saved=await call('item-save',draft);
+  const exists=db.items.some(item=>item.id===saved.id);
+  db.items=exists?db.items.map(item=>item.id===saved.id?saved:item):[saved,...db.items];
+  if(saved.type==='movie'&&!exists&&page==='movie'){
+   query='';filter='';listId='';clearSearch();
+  }
+  close();toast('Ficha guardada');await load();
+  if(saved.provider==='mal'&&db.account&&!db.settings.offline)setTimeout(()=>sync(false,false),350);
+ });}
  function fav(item){run('Guardando',async()=>{await call('favorite-set',{id:item.id,value:!item.favorite});await load();});}
  async function updateExchange(games){
   if(!games.some(game=>game.offers.some(offer=>offer.currency!==db.settings.currency)))return;
@@ -138,8 +150,8 @@
  function editList(){listName=db.lists.find(l=>l.id===listId)?.name||'';modal=listId?'rename':'list';}
  function listSave(remove=false){run('Guardando lista',async()=>{const old=db.lists.find(l=>l.id===listId);if(remove){await call('list-delete',old.id);listId='';}else{const next=await call('list-save',{...(modal==='rename'?old:{}),name:listName});listId=next.id;}close();await load();});}
  function openExport(){exportList='';modal='export';}
- function loadEpisodes(){if(!edit?.id)return;run('Buscando episodios',async()=>{const id=edit.id,current=season;const response=await call('episodes',{id,season});if(edit?.id===id&&current===season)episodes=response.data;});}
- function toggleEpisode(n){const id=season+'.'+n;edit.episodes=edit.episodes.includes(id)?edit.episodes.filter(x=>x!==id):[...edit.episodes,id];}
+ const savedCatalogItem=item=>db.items.find(x=>x.provider===item.provider&&x.externalId===item.externalId&&x.type===item.type);
+ function loadEpisodes(){if(!edit?.id)return;run('Buscando episodios',async()=>{const current=season, ficha=edit;const response=await call('episodes',{id:ficha.id,season:current});if(edit===ficha&&current===season)episodes=response.data.filter(ep=>Number.isInteger(ep.number)&&ep.number>0);});}
 </script>
 
 <svelte:window onkeydown={event=>{if(event.key==='Escape')close();}}/>
@@ -158,12 +170,13 @@
      <div><h1>{section[1]}</h1><p>{section[2]}</p></div>
      <div class="actions">
       {#if db.capture}<span class="badge">Colección de ejemplo</span>{:else if db.settings.offline}<span class="badge">Modo local</span>{/if}
-      <button class="secondary" onclick={()=>page==='game'?openSettings('libraries'):open()}><span class="icon">{@html svg(page==='game'?'link':'plus')}</span>{page==='game'?'Playnite':'Agregar título'}</button>
+      {#if page!=='anime'}<button class="secondary" onclick={()=>page==='game'?openSettings('libraries'):open()}><span class="icon">{@html svg(page==='game'?'link':'plus')}</span>{page==='game'?'Playnite':'Agregar título'}</button>{/if}
       {#if page==='anime'}<button class="secondary" onclick={()=>db.account?sync(true):openSettings('libraries')}>{db.account?'Sincronizar':'MyAnimeList'}</button>{/if}
      </div>
     </section>
     <form class="search" onsubmit={e=>{e.preventDefault();remote();}}><label><span class="icon">{@html svg('search')}</span><input aria-label="Buscar por título" placeholder={page==='game'?'Buscar un juego en tu biblioteca…':'Buscar por título…'} bind:value={query} oninput={clearSearch}></label>
-     <button class="secondary" type="submit" disabled={query.trim().length<2||!!busy}><span class="icon">{@html svg(page==='game'?'tag':'search')}</span>{page==='game'?'Comparar precios':'Buscar en catálogo'}</button></form>
+     <button class="secondary" type="submit" disabled={query.trim().length<2||!!busy}><span class="icon">{@html svg(page==='game'?'tag':'search')}</span>{page==='game'?'Comparar precios':page==='anime'?'Buscar en MyAnimeList':'Buscar en catálogo'}</button></form>
+    {#if page==='anime'&&!db.configured.malClient}<p class="muted">Para buscar en MyAnimeList, guarda tu Client ID en <button class="text" onclick={()=>openSettings('apis')}>Configuración → APIs</button>.</p>{/if}
     <div class="filters">
      <button class:selected={!filter} onclick={()=>filter=''}>Todos</button>
      {#if page==='game'}
@@ -204,7 +217,10 @@
       {:else}<p>Sin coincidencias en el comparador.</p>{/if}
       <div class="actions"><button class="small" onclick={()=>external('https://store.steampowered.com/search/?term='+encodeURIComponent(query))}>Buscar en Steam ↗</button><button class="small" onclick={()=>external('https://www.gog.com/en/games?query='+encodeURIComponent(query))}>Buscar en GOG ↗</button></div>
      {:else}
-      {#each result.data as item}<div class="row"><div><strong>{item.title}</strong><small>{item.year||'Año sin registrar'}</small></div><button class="small" disabled={db.items.some(x=>x.provider===item.provider&&x.externalId===item.externalId&&x.type===item.type)} onclick={()=>open(item)}>Agregar</button></div>{:else}<p>Sin coincidencias.</p>{/each}
+      {#each result.data as item}
+       {@const saved=savedCatalogItem(item)}
+       <div class="row"><div><strong>{item.title}</strong><small>{item.year||'Año sin registrar'}</small></div><button class="small" disabled={!!saved&&page!=='anime'} onclick={()=>open(saved||item)}>{saved?(page==='anime'?'Editar progreso':'En tu biblioteca'):'Agregar'}</button></div>
+      {:else}<p>Sin coincidencias.</p>{/each}
      {/if}
      </section>
     {/if}
@@ -230,7 +246,7 @@
       {#if page==='game'}<button class="star" class:marked={item.favorite} aria-label={(item.favorite?'Quitar favorito ':'Marcar favorito ')+item.title} aria-pressed={item.favorite} onclick={()=>fav(item)}>{@html svg('star')}</button>{/if}
      </article>{/each}</div>
     {:else}
-     <div class="empty"><span class="empty-icon">{@html svg(query?'search':page)}</span><h3>{query?'Sin coincidencias en tu biblioteca':'Aún no hay títulos aquí'}</h3><p>{query?(page==='game'?'Compara precios para buscarlo fuera de tu colección.':'Busca en un catálogo o crea una ficha manual.'):(page==='game'?'Importa un archivo de Playnite para ver tus juegos.':'Agrega una ficha para empezar.')}</p></div>
+     <div class="empty"><span class="empty-icon">{@html svg(query?'search':page)}</span><h3>{query?'Sin coincidencias en tu biblioteca':'Aún no hay títulos aquí'}</h3><p>{page==='anime'?'Busca un anime en MyAnimeList para agregarlo.':query?(page==='game'?'Compara precios para buscarlo fuera de tu colección.':'Busca en un catálogo o crea una ficha manual.'):(page==='game'?'Importa un archivo de Playnite para ver tus juegos.':'Agrega una ficha para empezar.')}</p></div>
     {/if}
    </div>
   {:else}
@@ -310,8 +326,16 @@
       {#if edit.description}<p class="muted description">{edit.description}</p>{/if}
       {#if edit.type==='anime'}<label>Episodios vistos {edit.total?'de '+edit.total:''}<input type="number" min="0" max={edit.total||50000} bind:value={edit.watched}></label>{/if}
       {#if edit.type==='series'}
-       <div class="actions"><label>Temporada<input type="number" min="1" max="150" bind:value={season} oninput={()=>episodes=null}></label><label>Episodios vistos<input type="number" min="0" max="50000" value={edit.episodeCounts[season]||0} onchange={e=>edit.episodeCounts={...edit.episodeCounts,[season]:Number(e.currentTarget.value)}}></label>{#if edit.id&&['tmdb','tvmaze'].includes(edit.provider)}<button class="small" type="button" onclick={loadEpisodes}>Ver episodios</button>{/if}</div>
-       {#if episodes}<div class="episodes">{#each episodes as ep}<label class="check"><input type="checkbox" checked={edit.episodes.includes(season+'.'+ep.number)} onchange={()=>toggleEpisode(ep.number)}>{ep.number}. {ep.title}</label>{:else}<p>Sin episodios disponibles.</p>{/each}</div>{/if}
+       <div class="actions"><label>Temporada<input type="number" min="1" max="150" bind:value={season} oninput={()=>episodes=null}></label><label>Último episodio visto<input type="number" min="0" max="50000" value={edit.episodeCounts[season]||0} onchange={e=>markThrough(edit,season,e.currentTarget.valueAsNumber)}></label>{#if edit.id&&['tmdb','tvmaze'].includes(edit.provider)}<button class="small" type="button" disabled={!season||season<1||season>150||!!busy} onclick={loadEpisodes}>Ver episodios</button>{/if}</div>
+       <div class="input-group series-progress" aria-live="polite">
+        <label>Episodios vistos en la temporada {season||'seleccionada'}<output>{progress.counts[season]||0}</output></label>
+        <label>Episodios vistos en toda la serie<output>{progress.total}</output></label>
+        {#if progress.lastSeason&&progress.lastSeason!==season}<label>Última temporada vista · T{progress.lastSeason}<output>{progress.counts[progress.lastSeason]} episodios</output></label>{/if}
+       </div>
+       {#if episodes}<div class="episodes">{#each episodes as ep}
+        {@const watched=ep.number<=(edit.episodeCounts[season]||0)||edit.episodes.includes(season+'.'+ep.number)}
+        <div class="row"><div><strong>{ep.number}. {ep.title}</strong>{#if watched}<small>Visto</small>{/if}</div><button class="small" type="button" aria-label={'Marcar hasta el episodio '+ep.number} onclick={()=>markThrough(edit,season,ep.number)}>Marcar hasta aquí</button></div>
+       {:else}<p>Sin episodios disponibles.</p>{/each}</div>{/if}
       {/if}
       {#if edit.copies?.length}<div class="copies">{#each edit.copies as copy}<div><strong>{copy.source}</strong><small>{copy.missing?'Ausente en la última importación':copy.installed?'Instalado según Playnite':copy.platforms.join(' · ')||'Plataforma sin registrar'}</small>
        {#if launchable(copy)}<button type="button" class="small" onclick={()=>run('Abriendo Playnite',()=>call('playnite-launch',{id:edit.id,copyId:copy.id}))}>Jugar con Playnite ↗</button>{/if}
@@ -339,3 +363,11 @@
   </div>
  {/if}
 {/snippet}
+
+<style>
+ .series-progress output {
+  color: var(--fg);
+  font-size: 1.125rem;
+  font-weight: 700;
+ }
+</style>

@@ -33,6 +33,8 @@ function itemFrom(raw) {
     total: Math.max(0, Math.floor(Number(raw.total) || 0)),
     episodes: Array.isArray(raw.episodes) ? unique(raw.episodes).slice(0, 10000) : [],
     episodeCounts: Object.fromEntries(Object.entries(progress).filter(([season, count]) => /^\d{1,3}$/.test(season) && Number.isInteger(count) && count >= 0).slice(0, 150)),
+    ...(raw.type === 'series' && Number.isInteger(raw.lastWatchedSeason) && raw.lastWatchedSeason >= 1 && raw.lastWatchedSeason <= 150
+      ? { lastWatchedSeason: raw.lastWatchedSeason } : {}),
     poster: safeUrl(raw.poster),
     description: stripText(raw.description),
     notes: stripText(raw.notes),
