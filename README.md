@@ -13,8 +13,8 @@ Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/Sebas
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
 | Windows x64 | `Vitrio-0.1.0-win-x64.exe` | Ejecuta el instalador para tu usuario y abre Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-0.1.0-linux-x64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.0-linux-x64.deb`. |
-| Otras distribuciones x64 | `Vitrio-0.1.0-linux-x64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.0-linux-x64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Debian o Ubuntu x64 | `Vitrio-0.1.0-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.0-linux-amd64.deb`. |
+| Otras distribuciones x64 | `Vitrio-0.1.0-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.0-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
 
