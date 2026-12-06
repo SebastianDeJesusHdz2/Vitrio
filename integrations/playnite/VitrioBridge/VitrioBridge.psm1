@@ -1,8 +1,48 @@
 $ErrorActionPreference = 'Stop'
 
+function Get-VitrioCover {
+    param($Game, [string]$Directory)
+    $source = [string]$Game.CoverImage
+    if (-not $source -or $source -match '^https?://') { return $null }
+    $original = $null
+    $thumb = $null
+    $drawing = $null
+    $temp = $null
+    try {
+        if (-not [IO.Path]::IsPathRooted($source)) { $source = $PlayniteApi.Database.GetFullFilePath($source) }
+        if (-not $source -or -not [IO.File]::Exists($source)) { return $null }
+        $file = Get-Item -LiteralPath $source
+        if ($file.Length -gt 32MB) { return $null }
+        $name = '{0}-{1}-{2}.jpg' -f $Game.Id.ToString('N'), $file.LastWriteTimeUtc.Ticks, $file.Length
+        $destination = Join-Path $Directory $name
+        if ([IO.File]::Exists($destination)) { return $name }
+        $original = [Drawing.Image]::FromFile($file.FullName)
+        $scale = [Math]::Min(1, [Math]::Min(320.0 / $original.Width, 480.0 / $original.Height))
+        $thumb = New-Object Drawing.Bitmap ([Math]::Max(1,[int]($original.Width*$scale))),([Math]::Max(1,[int]($original.Height*$scale)))
+        $drawing = [Drawing.Graphics]::FromImage($thumb)
+        $drawing.Clear([Drawing.Color]::FromArgb(25,35,31))
+        $drawing.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $drawing.DrawImage($original, 0, 0, $thumb.Width, $thumb.Height)
+        $temp = $destination + '.tmp'
+        $thumb.Save($temp, [Drawing.Imaging.ImageFormat]::Jpeg)
+        [IO.File]::Move($temp, $destination)
+        return $name
+    } catch {
+        return $null
+    } finally {
+        if ($drawing) { $drawing.Dispose() }
+        if ($thumb) { $thumb.Dispose() }
+        if ($original) { $original.Dispose() }
+        if ($temp -and [IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+
 function Write-VitrioLibrary {
     $folder = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'VitrioBridge'
     [IO.Directory]::CreateDirectory($folder) | Out-Null
+    $covers = Join-Path $folder 'covers'
+    [IO.Directory]::CreateDirectory($covers) | Out-Null
+    Add-Type -AssemblyName System.Drawing
     $identity = Join-Path $folder 'library-id.txt'
     if (-not [IO.File]::Exists($identity)) {
         [IO.File]::WriteAllText($identity, [Guid]::NewGuid().ToString('D'))
@@ -38,6 +78,8 @@ function Write-VitrioLibrary {
                 source = $source
                 platforms = @($game.Platforms | ForEach-Object { $_.Name })
                 installed = [bool]$game.IsInstalled
+                favorite = [bool]$game.Favorite
+                cover = Get-VitrioCover -Game $game -Directory $covers
                 steamId = $steamId
                 year = if ($null -ne $game.ReleaseDate) { $game.ReleaseDate.Year } else { 0 }
             }

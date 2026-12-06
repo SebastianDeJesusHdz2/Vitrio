@@ -3,28 +3,36 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { spawn } = require('node:child_process');
 const { openStore, stripText } = require('./store.cjs');
 const { createApi, MAL_REDIRECT } = require('./api.cjs');
 const { catalog, fromMalXml } = require('./export.cjs');
 const { scheme, entry, serveRenderer } = require('./renderer.cjs');
 const { createPlayniteLink } = require('./playnite-link.cjs');
+const { copyCovers } = require('./covers.cjs');
 
 const capture = process.argv.includes('--capture') && !app.isPackaged;
 const smoke = process.argv.includes('--check-startup');
 protocol.registerSchemesAsPrivileged([{ scheme, privileges:{ standard:true, secure:true, supportFetchAPI:true } }]);
-if (!capture && !smoke && !app.requestSingleInstanceLock()) app.quit();
+if (!capture && !smoke && !app.requestSingleInstanceLock()) {
+  app.quit();
+  return;
+}
 const sessionDirectory = smoke || capture
   ? fs.mkdtempSync(path.join(app.getPath('temp'), 'vitrio-renderer-'))
   : path.join(app.getPath('userData'), 'chromium');
 fs.mkdirSync(sessionDirectory, { recursive:true });
 app.setPath('sessionData',sessionDirectory);
-const approvedHosts = new Set(['superduperbundle.com','store.steampowered.com','www.gog.com','myanimelist.net','www.themoviedb.org','developer.themoviedb.org','www.omdbapi.com','www.tvmaze.com','github.com']);
+const approvedHosts = new Set(['superduperbundle.com','store.steampowered.com','www.gog.com','myanimelist.net','www.themoviedb.org','developer.themoviedb.org','www.omdbapi.com','www.tvmaze.com','frankfurter.dev','github.com']);
 const rendererRoot = path.join(app.getAppPath(), 'dist');
 let win;
 let store;
 let api;
 let secrets;
 let playnite;
+let localPlayniteId;
+let closing = false;
+const coversRoot = path.join(app.getPath('userData'), 'covers');
 
 function playniteDefaultFile() {
   if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) return undefined;
@@ -66,7 +74,7 @@ function snapshot() {
     items:store.all('library'), lists:store.all('lists'), settings:store.settings(),
     account:api.account(), configured:api.credentials(), redirect:MAL_REDIRECT,
     api:api.status(), playnite:store.get('config','lastPlaynite'), lastSync:store.get('config','malSync'),
-    watchedFile:!!playnite.currentFile(), capture, version:app.getVersion(),
+    watchedFile:!!playnite.currentFile(), capture, version:app.getVersion(), localPlayniteId,
     conflicts:store.all('pending').filter((entry) => entry.conflict && entry.account === api.account()?.id),
     queued:store.all('pending').filter((entry) => entry.account === api.account()?.id).length,
   };
@@ -83,7 +91,12 @@ async function readFile(filename) {
 async function importPlaynite(filename, isCurrent = () => true) {
   const text = (await readFile(filename)).toString('utf8').replace(/^\uFEFF/, '');
   if (!isCurrent()) return;
-  const result = store.playniteImport(JSON.parse(text), text);
+  const input = JSON.parse(text);
+  if (input.complete === true && Array.isArray(input.games) && input.games.length <= 100000) {
+    await copyCovers(filename,coversRoot,input.games,isCurrent);
+  }
+  if (!isCurrent()) return;
+  const result = store.playniteImport(input, text);
   if (!result.unchanged) win?.webContents.send('vitrio:library-changed');
   return result;
 }
@@ -128,6 +141,7 @@ const handlers = {
     return api.episodes(item,season);
   },
   prices: ({query,steamId}) => api.prices(query,steamId),
+  'exchange-rates': () => api.exchangeRates(),
   'open-external': openExternal,
   'poster-pick': async () => {
     const file = await chooseFile('Imágenes',['png','jpg','jpeg','webp']);
@@ -150,6 +164,24 @@ const handlers = {
     return result;
   },
   'playnite-stop': () => playnite.disconnect(),
+  'playnite-launch': async ({ id, copyId }) => {
+    const item = store.get('library',id);
+    const copy = item?.copies.find((candidate) => candidate.id === copyId && candidate.installed && !candidate.missing);
+    const prefix = localPlayniteId + '/';
+    if (!localPlayniteId || !copy?.id.startsWith(prefix)) throw Error('Esta copia no figura como instalada en el Playnite de este equipo.');
+    const gameId = copy.id.slice(prefix.length);
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(gameId)) throw Error('El identificador de Playnite no es válido.');
+    const desktop = path.join(process.env.LOCALAPPDATA,'Playnite','Playnite.DesktopApp.exe');
+    if (!fs.existsSync(desktop)) {
+      await shell.openExternal('playnite://playnite/start/' + gameId);
+      return;
+    }
+    await new Promise((resolve,reject) => {
+      const child = spawn(desktop,['--start',gameId],{detached:true,stdio:'ignore',windowsHide:true});
+      child.once('error',reject);
+      child.once('spawn',() => { child.unref(); resolve(); });
+    });
+  },
   'mal-xml': async () => {
     const file = await chooseFile('Exportación de MyAnimeList',['xml','gz']);
     if (!file) return null;
@@ -194,7 +226,7 @@ async function createWindow(uiSession) {
   win.webContents.on('will-navigate',(event) => event.preventDefault());
   if (!smoke) win.once('ready-to-show',() => win.show());
   win.on('focus',playnite.refresh);
-  win.on('closed',() => { win = null; });
+  win.on('closed',() => { win = null; closing = true; });
   await win.loadURL(entry);
   if (smoke) {
     const ready = await win.webContents.executeJavaScript(
@@ -208,11 +240,16 @@ if (smoke) setTimeout(() => app.exit(1),25000).unref();
 app.whenReady().then(async () => {
   const dir = app.getPath('userData');
   const uiSession = session.fromPartition('vitrio-ui', { cache:false });
-  uiSession.protocol.handle(scheme, (request) => serveRenderer(rendererRoot, request));
+  uiSession.protocol.handle(scheme, (request) => serveRenderer(rendererRoot, request, !smoke && !capture ? coversRoot : undefined));
   store = openStore(capture || smoke ? ':memory:' : path.join(dir,'library.sqlite'));
   secrets = credentials(dir);
   api = createApi(store,secrets,openExternal);
   playnite = createPlayniteLink(store,importPlaynite);
+  const playniteFile = !capture && !smoke && playniteDefaultFile();
+  if (playniteFile) {
+    const id = (await fsp.readFile(path.join(path.dirname(playniteFile),'library-id.txt'),'utf8').catch(() => '')).trim();
+    if (/^[a-f0-9-]{36}$/i.test(id)) localPlayniteId = id;
+  }
   if (capture) require('./demo.cjs').seed(store);
   for (const [method,handler] of Object.entries(handlers)) {
     ipcMain.handle('vitrio:' + method,async (event,input) => {
@@ -229,10 +266,11 @@ app.whenReady().then(async () => {
   if (smoke) app.exit(0);
   else void playnite.refresh();
 }).catch((error) => {
+  if (closing) return;
   if (capture || smoke) console.error(error);
   else dialog.showErrorBox('Vitrio',String(error?.message || error));
   app.exit(1);
 });
-app.on('second-instance',() => { if (win?.isMinimized()) win.restore(); win?.focus(); });
+app.on('second-instance',() => { if (win?.isMinimized()) win.restore(); win?.show(); win?.focus(); });
 app.on('window-all-closed',() => app.quit());
-app.on('before-quit',() => playnite?.stop());
+app.on('before-quit',() => { closing = true; playnite?.stop(); });

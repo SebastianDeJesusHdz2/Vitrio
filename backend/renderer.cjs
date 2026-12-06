@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { coverName } = require('./covers.cjs');
 
 const scheme = 'vitrio';
 const entry = scheme + '://app/index.html';
@@ -10,7 +11,7 @@ const types = {
   '.png': 'image/png',
 };
 
-async function serveRenderer(root, request) {
+async function serveRenderer(root, request, coversRoot) {
   const url = new URL(request.url);
   if (url.protocol !== scheme + ':' || url.host !== 'app' || url.username || url.password || url.search) {
     return new Response(null, { status: 404 });
@@ -19,12 +20,13 @@ async function serveRenderer(root, request) {
     return new Response(null, { status: 405 });
   }
   const name = url.pathname;
-  const type = types[path.extname(name)];
-  if (!type || (name !== '/index.html' && !/^\/assets\/[a-z0-9_-]+\.(js|css|png)$/i.test(name))) {
+  const cover = coversRoot && name.startsWith('/covers/') && coverName(name.slice('/covers/'.length));
+  const type = cover ? 'image/jpeg' : types[path.extname(name)];
+  if (!cover && (!type || (name !== '/index.html' && !/^\/assets\/[a-z0-9_-]+\.(js|css|png)$/i.test(name)))) {
     return new Response(null, { status: 404 });
   }
   try {
-    const source = await fs.readFile(path.join(root, name.slice(1)));
+    const source = await fs.readFile(cover ? path.join(coversRoot,cover) : path.join(root,name.slice(1)));
     return new Response(request.method === 'HEAD' ? null : source, {
       headers: { 'content-type': type, 'x-content-type-options': 'nosniff' },
     });

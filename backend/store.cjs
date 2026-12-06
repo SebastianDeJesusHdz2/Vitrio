@@ -1,9 +1,10 @@
 const { DatabaseSync } = require('node:sqlite');
 const { createHash, randomUUID } = require('node:crypto');
+const { coverName } = require('./covers.cjs');
 
 const types = ['anime', 'movie', 'series', 'game'];
 const statuses = ['pending', 'watching', 'finished', 'on_hold', 'dropped'];
-const defaults = { theme: 'dark', accent: 'mint', frame: 'glow', region: 'MX', offline: false };
+const defaults = { theme: 'dark', accent: 'mint', frame: 'glow', region: 'MX', currency:'MXN', offline: false };
 const stripText = (value, max = 4000) => String(value ?? '').trim().slice(0, max);
 const key = (value) => stripText(value, 240);
 const unique = (values) => [...new Set(values.map((value) => stripText(value, 120)).filter(Boolean))];
@@ -36,9 +37,11 @@ function itemFrom(raw) {
     description: stripText(raw.description),
     notes: stripText(raw.notes),
     favorite: raw.favorite === true,
+    favoriteOverride: typeof raw.favoriteOverride === 'boolean' ? raw.favoriteOverride : null,
     copies: (Array.isArray(raw.copies) ? raw.copies : []).filter((copy) => copy && key(copy.id)).slice(0, 1000).map((copy) => ({
       id: key(copy.id), source: stripText(copy.source, 100), platforms: unique(Array.isArray(copy.platforms) ? copy.platforms : []),
       installed: copy.installed === true, missing: copy.missing === true,
+      favorite: copy.favorite === true, cover:coverName(copy.cover),
     })),
     steamId: /^\d+$/.test(String(raw.steamId || '')) ? String(raw.steamId) : '',
     demo: Number.isInteger(raw.demo) ? Math.min(7, Math.max(0, raw.demo)) : null,
@@ -81,10 +84,14 @@ function openStore(path) {
       throw err;
     }
   }
-  function saveItem(input) {
+  function saveItem(input, recordFavoriteChange = true) {
     const normalized = itemFrom(input);
     const existing = get('library', normalized.id);
     const item = itemFrom({ ...existing, ...input, id: normalized.id, progress: input.episodeCounts ?? existing?.episodeCounts ?? input.progress });
+    if (recordFavoriteChange !== false && item.type === 'game' &&
+        typeof input.favorite === 'boolean' && input.favorite !== existing?.favorite && item.favoriteOverride === null) {
+      item.favoriteOverride = input.favorite;
+    }
     return put('library', item.id, item);
   }
   function listFrom(raw) {
@@ -100,7 +107,8 @@ function openStore(path) {
   function saveSettings(input) {
     const current = settings();
     for (const [name, allowed] of Object.entries({
-      theme: ['dark', 'light', 'system'], accent: ['mint', 'orchid', 'amber', 'ocean'], frame: ['glow', 'line', 'none'],
+      theme: ['dark', 'light', 'system'], accent: ['mint', 'orchid', 'amber', 'ocean', 'rose', 'slate'],
+      frame: ['glow', 'line', 'none'], currency:['MXN','USD','EUR'],
     })) {
       if (allowed.includes(input[name])) current[name] = input[name];
     }
@@ -146,6 +154,7 @@ function openStore(path) {
         if (!grouped.has(identity)) grouped.set(identity, { name, steamId, year: game.year, copies: new Map() });
         grouped.get(identity).copies.set(copyId, {
           id: copyId, source: game.source || 'Playnite', platforms: game.platforms, installed: game.installed,
+          favorite: typeof game.favorite === 'boolean' ? game.favorite : undefined, cover:game.cover,
         });
       }
       for (const item of previous) {
@@ -156,7 +165,14 @@ function openStore(path) {
         const old = get('library', id);
         const retained = (old?.copies || []).filter((copy) => !group.copies.has(copy.id)).map((copy) =>
           copy.id.startsWith(prefix) ? { ...copy, missing: true } : copy);
-        saveItem({ ...old, id, type: 'game', title: group.name, provider: 'playnite', externalId: id.slice('game:playnite:'.length), copies: [...group.copies.values(), ...retained], steamId: group.steamId || old?.steamId, year: group.year || old?.year });
+        const copies = [...group.copies.values(), ...retained];
+        const favoriteOverride = old?.favoriteOverride ??
+          (old?.favorite && old.copies.every((copy) => copy.favorite === undefined) ? true : null);
+        const favorite = favoriteOverride ?? (copies.some((copy) => !copy.missing && copy.favorite) ||
+          (copies.every((copy) => copy.favorite === undefined) && old?.favorite === true));
+        saveItem({ ...old, id, type:'game', title:group.name, provider:'playnite',
+          externalId:id.slice('game:playnite:'.length), copies, favorite, favoriteOverride,
+          steamId:group.steamId || old?.steamId, year:group.year || old?.year },false);
       }
       const info = { hash, importedAt, count: input.games.length };
       put('config', configKey, info);
@@ -175,7 +191,7 @@ function openStore(path) {
     const items = value.library.map((item) => itemFrom({ ...item, progress: item.episodeCounts }));
     const lists = value.lists.map(listFrom);
     return transaction(() => {
-      items.forEach(saveItem);
+      items.forEach((item) => saveItem(item,false));
       lists.forEach(saveList);
       if (value.settings && typeof value.settings === 'object') saveSettings(value.settings);
       if (Array.isArray(value.pending)) {

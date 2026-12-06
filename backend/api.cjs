@@ -7,7 +7,7 @@ const day = 24 * hour;
 const MAL_REDIRECT = 'http://127.0.0.1:34191/callback';
 const policy = {
   mal: { gap: 1000, quota: 400 }, tmdb: { gap: 500, quota: 500 }, omdb: { gap: 1000, quota: 200 },
-  tvmaze: { gap: 1000, quota: 400 }, prices: { gap: 1000, quota: 400 },
+  tvmaze: { gap: 1000, quota: 400 }, prices: { gap: 1000, quota: 400 }, exchange:{gap:1000,quota:3},
 };
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const collection = (value) => Array.isArray(value) ? value : [];
@@ -195,8 +195,23 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
       const result = await request('prices', 'https://superduperbundle.com/api/v1/lookup/?' + query({ ...params, client: 'vitrio' }));
       return collection(result.results).map((game) => ({
         name: game.name, url: game.url, currency: game.currency || 'USD', state: game.state, steamId: game.steam_app_id,
-        offers: collection(game.offers).map((offer) => ({ ...offer, currency: game.currency || 'USD' })),
+        offers: collection(game.offers).map((offer) => ({ ...offer, currency: offer.currency || game.currency || 'USD' })),
       }));
+    });
+  }
+  function exchangeRates() {
+    return cached('exchange','EUR-USD-MXN',day,async () => {
+      const rows = await request('exchange','https://api.frankfurter.dev/v2/rates?base=EUR&quotes=USD,MXN');
+      const rates = { EUR:1 };
+      const dates = [];
+      for (const row of collection(rows)) {
+        if (row.base === 'EUR' && ['USD','MXN'].includes(row.quote) && Number.isFinite(row.rate) && row.rate > 0) {
+          rates[row.quote] = row.rate;
+          if (typeof row.date === 'string') dates.push(row.date);
+        }
+      }
+      if (!rates.USD || !rates.MXN) throw Error('No hay un tipo de cambio disponible.');
+      return { rates, date:dates.sort()[0] || '' };
     });
   }
   function credentials() {
@@ -385,7 +400,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     store.put('pending', id, { id, account: queued.account, base: { ...queued.base, ...Object.fromEntries(queued.conflict.map((field) => [field, queued.remote[field]])) } });
     store.remove('config', 'malSync');
   }
-  return { credentials, account, authorization, search, episodes, prices, sync, saveProgress, resolveConflict,
+  return { credentials, account, authorization, search, episodes, prices, exchangeRates, sync, saveProgress, resolveConflict,
     disconnect: () => { secrets.set('malToken', null); store.remove('config','malSync'); },
     status: () => Object.fromEntries(Object.keys(policy).map((name) => [name, store.get('config','api:' + name) || {}])) };
 }
