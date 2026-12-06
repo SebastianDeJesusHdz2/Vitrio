@@ -131,10 +131,10 @@ const handlers = {
   'list-delete': (id) => store.remove('lists',id),
   'settings-save': (input) => store.saveSettings(input),
   'secret-save': ({ name, value }) => {
-    if (!['tmdb','omdb','malClient'].includes(name)) throw Error('Credencial inválida.');
+    if (!['tmdb','omdb','malClient','malSecret'].includes(name)) throw Error('Credencial inválida.');
     const previous = secrets.get(name);
     const next = stripText(value, 2000);
-    if (name === 'malClient' && next !== previous) api.disconnect();
+    if (['malClient','malSecret'].includes(name) && next !== (previous || '')) api.disconnect();
     secrets.set(name,next);
     return api.credentials();
   },

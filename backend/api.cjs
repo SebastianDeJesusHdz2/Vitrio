@@ -217,7 +217,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     });
   }
   function credentials() {
-    return { tmdb: !!secrets.get('tmdb'), omdb: !!secrets.get('omdb'), malClient: !!secrets.get('malClient'), secure: secrets.persistent };
+    return { tmdb: !!secrets.get('tmdb'), omdb: !!secrets.get('omdb'), malClient: !!secrets.get('malClient'), malSecret: !!secrets.get('malSecret'), secure: secrets.persistent };
   }
   function account() {
     const token = secrets.get('malToken');
@@ -227,12 +227,20 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     if (!result.access_token) throw Error('MyAnimeList no devolvió una autorización válida.');
     return { account: previous.account, name: previous.name, access: result.access_token, refresh: result.refresh_token || previous.refresh, expiry: Date.now() + (Number(result.expires_in) || 3600) * 1000 };
   }
-  function tokenRequest(params) {
-    return request('mal', 'https://myanimelist.net/v1/oauth2/token', { method: 'POST', body: query(params) });
+  async function tokenRequest(params, clientSecret) {
+    try {
+      return await request('mal', 'https://myanimelist.net/v1/oauth2/token', {
+        method: 'POST', body: query({ ...params, client_secret: clientSecret || undefined }),
+      });
+    } catch (error) {
+      if (![400, 401, 403].includes(error.status)) throw error;
+      throw Error('MyAnimeList rechazó el token. Revisa el ID y el secreto del cliente Web, y confirma que la URL de retorno registrada sea ' + MAL_REDIRECT + '.');
+    }
   }
   async function authorization() {
     if (authRunning) throw Error('Ya hay una autorización en curso.');
     const client = requireSecret('malClient', 'Agrega el ID de cliente de MyAnimeList.');
+    const clientSecret = secrets.get('malSecret');
     authRunning = true;
     const verifier = crypto.randomBytes(48).toString('base64url');
     const stateValue = crypto.randomBytes(32).toString('base64url');
@@ -254,7 +262,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
           resolve(returned);
         });
         server.once('error', () => reject(Error('No se pudo abrir el puerto local 34191.')));
-        timer = setTimeout(() => reject(Error('Venció el plazo para autorizar MyAnimeList.')), 180000);
+        timer = setTimeout(() => reject(Error('Venció el plazo para autorizar MyAnimeList. Verifica la URL de retorno registrada y vuelve a pulsar Conectar.')), 180000);
         server.listen(34191, '127.0.0.1', () => {
           const url = 'https://myanimelist.net/v1/oauth2/authorize?' + query({
             response_type:'code', client_id: client, code_challenge: verifier, code_challenge_method:'plain',
@@ -263,9 +271,10 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
           Promise.resolve(openLink(url)).catch(reject);
         });
       });
-      const tokens = tokenData(await tokenRequest({ client_id: client, code, code_verifier: verifier, grant_type: 'authorization_code', redirect_uri: MAL_REDIRECT }));
+      const tokens = tokenData(await tokenRequest({ client_id: client, code, code_verifier: verifier, grant_type: 'authorization_code', redirect_uri: MAL_REDIRECT }, clientSecret));
       const user = await request('mal', 'https://api.myanimelist.net/v2/users/@me', { headers: { Authorization: 'Bearer ' + tokens.access } });
       if (!user.id || !user.name) throw Error('No se pudo identificar la cuenta de MyAnimeList.');
+      if (client !== secrets.get('malClient') || clientSecret !== secrets.get('malSecret')) throw Error('Las credenciales cambiaron. Vuelve a conectar MyAnimeList.');
       secrets.set('malToken', { ...tokens, account: String(user.id), name: user.name });
       if (store.get('config', 'malSync')?.account !== String(user.id)) {
         store.remove('config', 'malSync');
@@ -282,7 +291,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     if (!force && token.expiry > Date.now() + 30000) return token.access;
     if (!token.refresh) throw Error('Autoriza nuevamente MyAnimeList.');
     if (!refreshRunning) {
-      refreshRunning = tokenRequest({ client_id: requireSecret('malClient','Falta el cliente de MyAnimeList.'), refresh_token: token.refresh, grant_type: 'refresh_token' })
+      refreshRunning = tokenRequest({ client_id: requireSecret('malClient','Falta el cliente de MyAnimeList.'), refresh_token: token.refresh, grant_type: 'refresh_token' }, secrets.get('malSecret'))
         .then((result) => {
           if (secrets.get('malToken')?.account !== token.account) throw Error('Cambió la cuenta activa.');
           const refreshed = tokenData(result, token);

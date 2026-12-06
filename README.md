@@ -8,20 +8,20 @@ Vitrio es una biblioteca personal gratuita de escritorio para Windows y Linux. R
 
 ## Instalación
 
-Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.1.5).
+Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.1.6).
 
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
-| Windows x64 | `Vitrio-0.1.5-win-x64.exe` | Ejecuta el instalador para tu usuario para leer Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-0.1.5-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.5-linux-amd64.deb`. |
-| Otras distribuciones x64 | `Vitrio-0.1.5-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.5-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Windows x64 | `Vitrio-0.1.6-win-x64.exe` | Ejecuta el instalador para tu usuario para leer Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-0.1.6-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.6-linux-amd64.deb`. |
+| Otras distribuciones x64 | `Vitrio-0.1.6-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.6-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
 
 ## Integraciones
 
 - **Playnite 10, Windows.** Abre `VitrioBridge.pext` con Playnite y acepta instalar el complemento. En Playnite, usa **Extensiones → Vitrio → Exportar biblioteca**. En Vitrio selecciona **Configuración → Conectar Playnite** para leer `%LOCALAPPDATA%\VitrioBridge\playnite-export.json`. El puente exporta al iniciar Playnite y al terminar una actualización. Si ya tenías Playnite abierto, ciérralo por completo y ábrelo para cargar el puente actualizado. **Desconectar Playnite** detiene la importación automática y conserva los juegos ya añadidos. En Linux puedes importar una copia del JSON junto con la carpeta covers. Vitrio guarda una copia local de las miniaturas que Playnite ya tiene en disco. Para las fichas visibles sin imagen busca arte de Steam cuando identifica la edición, con caché y pausas por proveedor. Si la imagen original no está disponible, muestra una carátula de título. Desde la ficha puedes asignar un archivo local. En Windows, la ficha de una copia instalada del Playnite de ese equipo ofrece Jugar con Playnite. En Linux, Instalados refleja la última exportación. La aparición de compras o suscripciones depende de las bibliotecas configuradas en Playnite.
-- **MyAnimeList.** Registra un cliente de tipo nativo si tu cuenta permite el registro. Usa `http://127.0.0.1:34191/callback` como URI de retorno. Agrega el **ID de cliente** en Configuración, pulsa **Conectar**, aprueba en el navegador y después pulsa **Sincronizar**. Si la autorización no está disponible, usa **Importar XML** con el archivo descargado desde [MyAnimeList](https://myanimelist.net/panel.php?go=export).
+- **MyAnimeList.** Registra un cliente **Web** y guarda `http://127.0.0.1:34191/callback` exactamente así en **App Redirect URL**. En **Configuración → APIs**, guarda el **Client ID** y el **Client Secret**. En **Configuración → Bibliotecas**, pulsa **Conectar**, aprueba en el navegador y luego pulsa **Sincronizar**. Si la autorización no está disponible, usa **Importar XML** con el archivo descargado desde [MyAnimeList](https://myanimelist.net/panel.php?go=export).
 - **TMDB.** Obtén tu [token de acceso de lectura](https://www.themoviedb.org/settings/api) y guárdalo en Configuración para buscar cine y series. **OMDb** admite una [clave gratuita](https://www.omdbapi.com/apikey.aspx) para ampliar la búsqueda de cine.
 - **TVmaze** funciona sin clave como segunda fuente de series. **SuperDuperBundle** funciona sin clave para precios de PC. Escribe el nombre y pulsa **Comparar precios**. El listado puede incluir Steam, GOG, Eneba, Kinguin y otras tiendas según cobertura. Elige MXN, USD o EUR en Configuración → Precios o en la comparativa. Las conversiones de Frankfurter son aproximadas, se guardan durante un día y preservan la oferta original. Vitrio reúne las ofertas de SuperDuperBundle y CheapShark al coincidir el identificador de Steam de la edición. Cada oferta indica su fuente y conserva el enlace del proveedor. Sus precios son referencias de EE. UU. También puedes comparar desde la ficha de un juego que ya tienes. Confirma la región de activación y el total en la tienda.
 
@@ -44,6 +44,7 @@ Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de
 
 ## Historial de versiones
 
+- **0.1.6** · Admite clientes Web de MyAnimeList y guarda el secreto localmente.
 - **0.1.5** · Reúne las ofertas de SuperDuperBundle y CheapShark por edición y conserva los enlaces de cada fuente.
 - **0.1.4** · Descarta las imágenes de marcador diminutas de Playnite y Steam y busca una portada alternativa.
 - **0.1.3** · Corrige el guardado de favoritos. Añade portadas automáticas con caché, CheapShark y más colores y marcos. Videojuegos queda primero.
