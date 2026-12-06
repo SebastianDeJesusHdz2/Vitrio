@@ -14,8 +14,10 @@ function Get-VitrioCover {
         if ($file.Length -gt 32MB) { return $null }
         $name = '{0}-{1}-{2}.jpg' -f $Game.Id.ToString('N'), $file.LastWriteTimeUtc.Ticks, $file.Length
         $destination = Join-Path $Directory $name
-        if ([IO.File]::Exists($destination)) { return $name }
+        if ([IO.File]::Exists($destination) -and (Get-Item -LiteralPath $destination).Length -gt 1024) { return $name }
         $original = [Drawing.Image]::FromFile($file.FullName)
+        if ($original.Width -lt 32 -or $original.Height -lt 32) { return $null }
+        if ([IO.File]::Exists($destination)) { return $name }
         $scale = [Math]::Min(1, [Math]::Min(320.0 / $original.Width, 480.0 / $original.Height))
         $thumb = New-Object Drawing.Bitmap ([Math]::Max(1,[int]($original.Width*$scale))),([Math]::Max(1,[int]($original.Height*$scale)))
         $drawing = [Drawing.Graphics]::FromImage($thumb)

@@ -8,13 +8,13 @@ Vitrio es una biblioteca personal gratuita de escritorio para Windows y Linux. R
 
 ## Instalación
 
-Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.1.3).
+Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.1.4).
 
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
-| Windows x64 | `Vitrio-0.1.3-win-x64.exe` | Ejecuta el instalador para tu usuario para leer Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-0.1.3-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.3-linux-amd64.deb`. |
-| Otras distribuciones x64 | `Vitrio-0.1.3-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.3-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Windows x64 | `Vitrio-0.1.4-win-x64.exe` | Ejecuta el instalador para tu usuario para leer Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-0.1.4-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.4-linux-amd64.deb`. |
+| Otras distribuciones x64 | `Vitrio-0.1.4-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.4-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
 
@@ -44,6 +44,7 @@ Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de
 
 ## Historial de versiones
 
+- **0.1.4** · Descarta las imágenes de marcador diminutas de Playnite y Steam y busca una portada alternativa.
 - **0.1.3** · Corrige el guardado de favoritos. Añade portadas automáticas con caché, CheapShark y más colores y marcos. Videojuegos queda primero.
 - **0.1.2** · Navegación superior, configuración por secciones, portadas locales de Playnite, favoritos, filtro Instalados y precios en MXN, USD y EUR. Corrige el aviso al abrir una segunda instancia.
 - **0.1.1** · Corrige el arranque del instalador de Windows y el menú del puente de Playnite. Agrega desconexión del puente sin borrar la biblioteca.

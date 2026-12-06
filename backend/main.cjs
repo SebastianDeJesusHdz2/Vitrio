@@ -272,7 +272,7 @@ app.whenReady().then(async () => {
     toThumbnail: (bytes) => {
       const source = nativeImage.createFromBuffer(bytes);
       const {width,height} = source.getSize();
-      if (!width || !height) return null;
+      if (width < 32 || height < 32) return null;
       const scale = Math.min(1,320/width,480/height);
       return (scale < 1 ? source.resize({width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))}) : source).toJPEG(85);
     },

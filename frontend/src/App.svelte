@@ -43,6 +43,10 @@
   requestedCovers.add(item.id);
   try{const file=await call('game-cover',item.id);if(file)learnedCovers[item.id]=file;}catch{/* La carátula de título sigue visible. */}
  }
+ function rejectCover(item,image){
+  brokenCovers[image]=true;
+  void loadCover(item);
+ }
  function observeCover(node,item){
   const observer=new IntersectionObserver((entries)=>{
    if(entries.some(entry=>entry.isIntersecting)){observer.disconnect();void loadCover(item);}
@@ -230,7 +234,9 @@
         {/if}
         {#if posterSrc(item)}
          {@const image=posterSrc(item)}
-         <img src={image} alt="" loading="lazy" decoding="async" onerror={()=>{brokenCovers[image]=true;void loadCover(item);}}>
+         <img src={image} alt="" loading="lazy" decoding="async"
+          onload={event=>{if(event.currentTarget.naturalWidth<32||event.currentTarget.naturalHeight<32)rejectCover(item,image);}}
+          onerror={()=>rejectCover(item,image)}>
         {/if}
         {#if page==='game'&&item.copies.some(copy=>copy.installed&&!copy.missing)}<small class="installed-badge">Instalado</small>{/if}
        </div>
