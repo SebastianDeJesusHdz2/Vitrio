@@ -1,27 +1,39 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, nativeImage, protocol, session } = require('electron');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { pathToFileURL } = require('node:url');
 const { openStore, stripText } = require('./store.cjs');
 const { createApi, MAL_REDIRECT } = require('./api.cjs');
 const { catalog, fromMalXml } = require('./export.cjs');
+const { scheme, entry, serveRenderer } = require('./renderer.cjs');
+const { createPlayniteLink } = require('./playnite-link.cjs');
 
 const capture = process.argv.includes('--capture') && !app.isPackaged;
-if (!capture && !app.requestSingleInstanceLock()) app.quit();
+const smoke = process.argv.includes('--check-startup');
+protocol.registerSchemesAsPrivileged([{ scheme, privileges:{ standard:true, secure:true, supportFetchAPI:true } }]);
+if (!capture && !smoke && !app.requestSingleInstanceLock()) app.quit();
+const sessionDirectory = smoke || capture
+  ? fs.mkdtempSync(path.join(app.getPath('temp'), 'vitrio-renderer-'))
+  : path.join(app.getPath('userData'), 'chromium');
+fs.mkdirSync(sessionDirectory, { recursive:true });
+app.setPath('sessionData',sessionDirectory);
 const approvedHosts = new Set(['superduperbundle.com','store.steampowered.com','www.gog.com','myanimelist.net','www.themoviedb.org','developer.themoviedb.org','www.omdbapi.com','www.tvmaze.com','github.com']);
-const ownerFile = path.join(__dirname, '../dist/index.html');
+const rendererRoot = path.join(app.getAppPath(), 'dist');
 let win;
-let watcher;
-let watchTimer;
 let store;
 let api;
 let secrets;
+let playnite;
+
+function playniteDefaultFile() {
+  if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) return undefined;
+  return path.join(process.env.LOCALAPPDATA, 'VitrioBridge', 'playnite-export.json');
+}
 
 function credentials(dir) {
   const file = path.join(dir,'credentials.bin');
-  const persistent = !capture && safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
+  const persistent = !capture && !smoke && safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
   let values = {};
   if (persistent && fs.existsSync(file)) {
     try { values = JSON.parse(safeStorage.decryptString(fs.readFileSync(file))); } catch { /* Volver a autorizar. */ }
@@ -54,7 +66,7 @@ function snapshot() {
     items:store.all('library'), lists:store.all('lists'), settings:store.settings(),
     account:api.account(), configured:api.credentials(), redirect:MAL_REDIRECT,
     api:api.status(), playnite:store.get('config','lastPlaynite'), lastSync:store.get('config','malSync'),
-    watchedFile:!!store.get('config','watch'), capture,
+    watchedFile:!!playnite.currentFile(), capture, version:app.getVersion(),
     conflicts:store.all('pending').filter((entry) => entry.conflict && entry.account === api.account()?.id),
     queued:store.all('pending').filter((entry) => entry.account === api.account()?.id).length,
   };
@@ -68,35 +80,15 @@ async function readFile(filename) {
   if ((await fsp.stat(filename)).size > 48 * 1024 * 1024) throw Error('El archivo supera el límite de 48 MB.');
   return fsp.readFile(filename);
 }
-async function importPlaynite(filename) {
+async function importPlaynite(filename, isCurrent = () => true) {
   const text = (await readFile(filename)).toString('utf8').replace(/^\uFEFF/, '');
+  if (!isCurrent()) return;
   const result = store.playniteImport(JSON.parse(text), text);
   if (!result.unchanged) win?.webContents.send('vitrio:library-changed');
   return result;
 }
-async function checkPlaynite() {
-  const config = store.get('config', 'watch');
-  if (!config?.file) return;
-  try { await importPlaynite(config.file); }
-  catch { /* El selector manual muestra errores y conserva la copia útil. */ }
-}
-function watchPlaynite() {
-  watcher?.close();
-  clearTimeout(watchTimer);
-  const config = store.get('config','watch');
-  if (!config?.file) return;
-  try {
-    watcher = fs.watch(path.dirname(config.file), (_, name) => {
-      if (name && String(name) !== path.basename(config.file)) return;
-      clearTimeout(watchTimer);
-      watchTimer = setTimeout(checkPlaynite, 250);
-    });
-    watcher.on('error',() => watcher?.close());
-  } catch { /* La ubicación puede estar desconectada. */ }
-}
-
-async function chooseFile(name, extensions) {
-  const result = await dialog.showOpenDialog(win,{ properties:['openFile'], filters:[{ name, extensions }] });
+async function chooseFile(name, extensions, defaultPath) {
+  const result = await dialog.showOpenDialog(win,{ defaultPath, properties:['openFile'], filters:[{ name, extensions }] });
   return result.canceled ? null : result.filePaths[0];
 }
 const handlers = {
@@ -148,14 +140,16 @@ const handlers = {
     const image = original.resize({ width:Math.max(1,Math.round(size.width * scale)), height:Math.max(1,Math.round(size.height * scale)) });
     return image.toDataURL();
   },
-  'playnite-import': async (input = {}) => {
-    const file = await chooseFile('Exportación de Playnite',['json']);
+  'playnite-import': async ({ watch, auto } = {}) => {
+    const standard = playniteDefaultFile();
+    const file = auto && standard && fs.existsSync(standard) ? standard :
+      await chooseFile('Exportación de Playnite',['json'],standard);
     if (!file) return null;
     const result = await importPlaynite(file);
-    if (input.watch) { store.put('config','watch',{file}); watchPlaynite(); }
+    if (watch) playnite.connect(file);
     return result;
   },
-  'playnite-stop': () => { store.remove('config','watch'); watchPlaynite(); },
+  'playnite-stop': () => playnite.disconnect(),
   'mal-xml': async () => {
     const file = await chooseFile('Exportación de MyAnimeList',['xml','gz']);
     if (!file) return null;
@@ -190,30 +184,39 @@ if (capture) {
   handlers['capture-exit'] = () => app.quit();
 }
 
-async function createWindow() {
+async function createWindow(uiSession) {
   win = new BrowserWindow({
     width:1440,height:960,minWidth:780,minHeight:620,title:'Vitrio',backgroundColor:'#101512',
     autoHideMenuBar:true,show:false,
-    webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true},
+    webPreferences:{session:uiSession,preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true},
   });
   win.webContents.setWindowOpenHandler(() => ({ action:'deny' }));
   win.webContents.on('will-navigate',(event) => event.preventDefault());
-  win.once('ready-to-show',() => win.show());
-  win.on('focus',checkPlaynite);
+  if (!smoke) win.once('ready-to-show',() => win.show());
+  win.on('focus',playnite.refresh);
   win.on('closed',() => { win = null; });
-  await win.loadFile(ownerFile);
+  await win.loadURL(entry);
+  if (smoke) {
+    const ready = await win.webContents.executeJavaScript(
+      "window.vitrio.call('snapshot').then(result => result.ok && !!document.querySelector('main h1'))"
+    );
+    if (!ready) throw Error('El instalador no pudo abrir la biblioteca de Vitrio.');
+  }
 }
 
+if (smoke) setTimeout(() => app.exit(1),25000).unref();
 app.whenReady().then(async () => {
   const dir = app.getPath('userData');
-  store = openStore(capture ? ':memory:' : path.join(dir,'library.sqlite'));
+  const uiSession = session.fromPartition('vitrio-ui', { cache:false });
+  uiSession.protocol.handle(scheme, (request) => serveRenderer(rendererRoot, request));
+  store = openStore(capture || smoke ? ':memory:' : path.join(dir,'library.sqlite'));
   secrets = credentials(dir);
   api = createApi(store,secrets,openExternal);
+  playnite = createPlayniteLink(store,importPlaynite);
   if (capture) require('./demo.cjs').seed(store);
-  const ownerUrl = pathToFileURL(ownerFile).href;
   for (const [method,handler] of Object.entries(handlers)) {
     ipcMain.handle('vitrio:' + method,async (event,input) => {
-      if (event.sender !== win?.webContents || (event.senderFrame?.url !== ownerUrl && !event.senderFrame?.url?.startsWith(ownerUrl + '#'))) throw Error('Origen de solicitud inválido.');
+      if (event.sender !== win?.webContents || event.senderFrame?.url !== entry) throw Error('Origen de solicitud inválido.');
       try { return { ok:true,data:await handler(input) }; }
       catch (error) {
         const message = error instanceof SyntaxError ? 'El archivo o la respuesta no tiene un formato válido.' : String(error?.message || 'Ocurrió un error.');
@@ -221,14 +224,15 @@ app.whenReady().then(async () => {
       }
     });
   }
-  await checkPlaynite();
-  watchPlaynite();
-  await createWindow();
+  playnite.start();
+  await createWindow(uiSession);
+  if (smoke) app.exit(0);
+  else void playnite.refresh();
 }).catch((error) => {
-  if (capture) console.error(error);
+  if (capture || smoke) console.error(error);
   else dialog.showErrorBox('Vitrio',String(error?.message || error));
   app.exit(1);
 });
 app.on('second-instance',() => { if (win?.isMinimized()) win.restore(); win?.focus(); });
 app.on('window-all-closed',() => app.quit());
-app.on('before-quit',() => { watcher?.close(); clearTimeout(watchTimer); });
+app.on('before-quit',() => playnite?.stop());

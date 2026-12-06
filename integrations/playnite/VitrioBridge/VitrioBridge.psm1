@@ -72,7 +72,11 @@ function OnLibraryUpdated {
     try { Write-VitrioLibrary | Out-Null }
     catch { [Playnite.SDK.LogManager]::GetLogger().Error($_.Exception, 'Vitrio export failed') }
 }
-function Export-VitrioNow {
+function OnApplicationStarted {
+    param($eventArgs)
+    OnLibraryUpdated $eventArgs
+}
+function ExportVitrioNow {
     param($actionArgs)
     try {
         $path = Write-VitrioLibrary
@@ -84,9 +88,9 @@ function Export-VitrioNow {
 function GetMainMenuItems {
     param($menuArgs)
     $item = New-Object Playnite.SDK.Plugins.ScriptMainMenuItem
-    $item.Description = 'Exportar biblioteca para Vitrio'
-    $item.FunctionName = 'Export-VitrioNow'
-    $item.MenuSection = '@'
+    $item.Description = 'Exportar biblioteca'
+    $item.FunctionName = 'ExportVitrioNow'
+    $item.MenuSection = '@Vitrio'
     return $item
 }
-Export-ModuleMember -Function OnLibraryUpdated, GetMainMenuItems, Export-VitrioNow
+Export-ModuleMember -Function OnApplicationStarted, OnLibraryUpdated, GetMainMenuItems, ExportVitrioNow

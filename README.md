@@ -8,19 +8,19 @@ Vitrio es una biblioteca personal gratuita de escritorio para Windows y Linux. R
 
 ## Instalación
 
-Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.1.0).
+Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.1.1).
 
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
-| Windows x64 | `Vitrio-0.1.0-win-x64.exe` | Ejecuta el instalador para tu usuario y abre Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-0.1.0-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.0-linux-amd64.deb`. |
-| Otras distribuciones x64 | `Vitrio-0.1.0-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.0-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Windows x64 | `Vitrio-0.1.1-win-x64.exe` | Ejecuta el instalador para tu usuario para leer Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-0.1.1-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.1-linux-amd64.deb`. |
+| Otras distribuciones x64 | `Vitrio-0.1.1-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.1-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
 
 ## Integraciones
 
-- **Playnite 10, Windows.** Abre `VitrioBridge.pext` con Playnite y acepta instalar el complemento. En Playnite, usa **Extensiones → Exportar biblioteca para Vitrio**. En Vitrio selecciona **Configuración → Importar y vigilar** y abre `%LOCALAPPDATA%\VitrioBridge\playnite-export.json`. El puente escribe nuevamente al terminar una actualización de Playnite. En Linux puedes importar una copia del mismo archivo. La aparición de compras o suscripciones depende de las bibliotecas configuradas en Playnite.
+- **Playnite 10, Windows.** Abre `VitrioBridge.pext` con Playnite y acepta instalar el complemento. En Playnite, usa **Extensiones → Vitrio → Exportar biblioteca**. En Vitrio selecciona **Configuración → Conectar Playnite** para leer `%LOCALAPPDATA%\VitrioBridge\playnite-export.json`. El puente exporta al iniciar Playnite y al terminar una actualización. Si ya tenías Playnite abierto, ciérralo por completo y ábrelo para cargar el puente actualizado. **Desconectar Playnite** detiene la importación automática y conserva los juegos ya añadidos. En Linux puedes importar una copia del mismo archivo. La aparición de compras o suscripciones depende de las bibliotecas configuradas en Playnite.
 - **MyAnimeList.** Registra un cliente de tipo nativo si tu cuenta permite el registro. Usa `http://127.0.0.1:34191/callback` como URI de retorno. Agrega el **ID de cliente** en Configuración, pulsa **Conectar**, aprueba en el navegador y después pulsa **Sincronizar**. Si la autorización no está disponible, usa **Importar XML** con el archivo descargado desde [MyAnimeList](https://myanimelist.net/panel.php?go=export).
 - **TMDB.** Obtén tu [token de acceso de lectura](https://www.themoviedb.org/settings/api) y guárdalo en Configuración para buscar cine y series. **OMDb** admite una [clave gratuita](https://www.omdbapi.com/apikey.aspx) para ampliar la búsqueda de cine.
 - **TVmaze** funciona sin clave como segunda fuente de series. **SuperDuperBundle** funciona sin clave para precios de PC. Escribe el nombre y pulsa **Comparar precios**. El listado puede incluir Steam, GOG, Eneba, Kinguin y otras tiendas según cobertura. Confirma moneda, región de activación y total en el proveedor.
@@ -44,4 +44,5 @@ Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de
 
 ## Historial de versiones
 
+- **0.1.1** · Corrige el arranque del instalador de Windows y el menú del puente de Playnite. Agrega desconexión del puente sin borrar la biblioteca.
 - **0.1.0** · Primera versión. Biblioteca de cuatro apartados, Playnite y MyAnimeList, comparación de precios, listas y respaldo local. Temas, acentos y marcos de favoritos. Instaladores x64 de Windows y Linux.

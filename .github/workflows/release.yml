@@ -33,6 +33,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run pack:${{ matrix.target }}
+      - if: runner.os == 'Windows'
+        name: Verificar la interfaz del ejecutable empaquetado
+        run: node -e "require('node:child_process').execFileSync('./release/win-unpacked/Vitrio.exe', ['--check-startup'], {stdio:'inherit', timeout:35000})"
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.target }}
@@ -72,5 +75,5 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --verify-tag --title "Vitrio $version" --notes "Primera versión preliminar. Incluye instaladores x64 de Windows y Linux y el puente de Playnite 10."
+            gh release create "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --verify-tag --title "Vitrio $version" --notes "Incluye instaladores x64 de Windows y Linux y el puente de Playnite 10. Consulta el README para ver los cambios y las instrucciones."
           fi

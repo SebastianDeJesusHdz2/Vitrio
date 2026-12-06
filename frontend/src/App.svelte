@@ -53,7 +53,8 @@
    if(turn===request){result={...response,provider:provider||(type==='game'?'prices':type==='anime'?'mal':'tmdb')};offerIndex=0;}
   }finally{await load();}});
  }
- function importFile(kind,watch=false){run('Importando',async()=>{const r=await call(kind,{watch});if(r===null)return;await load();toast(r.unchanged?'Archivo ya importado.':kind==='playnite-import'?r.count+' copias leídas.':kind==='mal-xml'?r+' títulos importados.':r.items+' títulos restaurados.');});}
+ function importFile(kind,watch=false){run('Importando',async()=>{const r=await call(kind,{watch,auto:watch});if(r===null)return;await load();toast(watch?'Playnite conectado.':r.unchanged?'Archivo ya importado.':kind==='playnite-import'?r.count+' copias leídas.':kind==='mal-xml'?r+' títulos importados.':r.items+' títulos restaurados.');});}
+ function disconnectPlaynite(){run('Desconectando Playnite',async()=>{await call('playnite-stop');await load();toast('Playnite desconectado. Tus juegos importados siguen en Vitrio.');});}
  function exportFile(format){run('Exportando',async()=>{if(await call('export',{format,listId:exportList,posters:covers})){close();toast('Colección guardada');}});}
  function external(url){call('open-external',url).catch(e=>toast(e.message,true));}
  function credential(key,forget=false){run('Guardando credencial',async()=>{await call('secret-save',{name:key,value:forget?'':secret[key]});secret[key]='';await load();toast('Credenciales actualizadas');});}
@@ -78,7 +79,7 @@
    <button onclick={openExport}><span class="icon">{@html svg('export')}</span>Exportar colección</button>
    <button class:active={page==='settings'} onclick={()=>navigate('settings')}><span class="icon">{@html svg('settings')}</span>Configuración</button>
   </nav>
-  <div class="local"><i></i><span>Almacenamiento local<small>Vitrio 0.1.0</small></span></div>
+  <div class="local"><i></i><span>Almacenamiento local<small>Vitrio {db.version||''}</small></span></div>
  </aside>
  <main>
   <header><span>Mi biblioteca <b>/</b> {section?.[1]||'Configuración'}</span>{#if db.capture}<span class="badge">Colección de ejemplo</span>{:else if db.settings.offline}<span class="badge">Modo local</span>{/if}</header>
@@ -153,8 +154,11 @@
    </section>
    <section class="panel">
     <div class="panel-head"><span class="tile">{@html svg('link')}</span><div><h2>Bibliotecas</h2><p>Importa tus listas y tus juegos.</p></div></div>
-    <div class="row"><div><strong>Playnite</strong><small>{db.playnite?date(db.playnite.importedAt):'Sin importaciones'}</small></div><button class="small" onclick={()=>importFile('playnite-import',true)}>Importar y vigilar</button></div>
-    <div class="actions"><button class="text" onclick={()=>importFile('playnite-import')}>Importar archivo</button>{#if db.watchedFile}<button class="text" onclick={()=>run('Guardando',async()=>{await call('playnite-stop');await load();})}>Dejar de vigilar</button>{/if}</div>
+    <div class="row"><div><strong>Playnite</strong><small>{db.watchedFile?'Conectado':'Desconectado'}{db.playnite?' · '+date(db.playnite.importedAt):''}</small></div>
+     {#if db.watchedFile}<button class="small" disabled={!!busy} onclick={disconnectPlaynite}>Desconectar Playnite</button>
+     {:else}<button class="small" disabled={!!busy} onclick={()=>importFile('playnite-import',true)}>Conectar Playnite</button>{/if}
+    </div>
+    <div class="actions"><button class="text" disabled={!!busy} onclick={()=>importFile('playnite-import')}>Importar archivo</button></div>
     <div class="row"><div><strong>MyAnimeList</strong><small>{db.account?.name||'Cuenta sin conectar'}</small></div>{#if db.account}<button class="small" onclick={()=>sync(true)}>Sincronizar</button>{:else}<button class="small" disabled={!db.configured.malClient||db.settings.offline||!!busy} onclick={connect}>Conectar</button>{/if}</div>
     <div class="actions"><button class="text" onclick={()=>importFile('mal-xml')}>Importar XML</button>{#if db.account}<button class="text" onclick={disconnect}>Desconectar</button>{/if}</div>
     <div class="row"><strong>Consultas externas</strong><button class="small" onclick={()=>setting({offline:!db.settings.offline})}>{db.settings.offline?'Desactivadas':'Activadas'}</button></div>
