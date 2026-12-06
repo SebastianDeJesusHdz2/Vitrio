@@ -1,8 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
 function Get-VitrioCover {
-    param($Game, [string]$Directory)
-    $source = [string]$Game.CoverImage
+    param($Game, [string]$Directory, [string]$Source)
     if (-not $source -or $source -match '^https?://') { return $null }
     $original = $null
     $thumb = $null
@@ -72,6 +71,10 @@ function Write-VitrioLibrary {
                     }
                 }
             }
+            $cover = Get-VitrioCover -Game $game -Directory $covers -Source $game.CoverImage
+            if (-not $cover) {
+                $cover = Get-VitrioCover -Game $game -Directory $covers -Source $game.BackgroundImage
+            }
             [ordered]@{
                 id = $game.Id.ToString()
                 title = $game.Name
@@ -79,7 +82,7 @@ function Write-VitrioLibrary {
                 platforms = @($game.Platforms | ForEach-Object { $_.Name })
                 installed = [bool]$game.IsInstalled
                 favorite = [bool]$game.Favorite
-                cover = Get-VitrioCover -Game $game -Directory $covers
+                cover = $cover
                 steamId = $steamId
                 year = if ($null -ne $game.ReleaseDate) { $game.ReleaseDate.Year } else { 0 }
             }

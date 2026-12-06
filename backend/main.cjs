@@ -10,6 +10,7 @@ const { catalog, fromMalXml } = require('./export.cjs');
 const { scheme, entry, serveRenderer } = require('./renderer.cjs');
 const { createPlayniteLink } = require('./playnite-link.cjs');
 const { copyCovers } = require('./covers.cjs');
+const { createCoverLookup } = require('./online-covers.cjs');
 
 const capture = process.argv.includes('--capture') && !app.isPackaged;
 const smoke = process.argv.includes('--check-startup');
@@ -23,13 +24,14 @@ const sessionDirectory = smoke || capture
   : path.join(app.getPath('userData'), 'chromium');
 fs.mkdirSync(sessionDirectory, { recursive:true });
 app.setPath('sessionData',sessionDirectory);
-const approvedHosts = new Set(['superduperbundle.com','store.steampowered.com','www.gog.com','myanimelist.net','www.themoviedb.org','developer.themoviedb.org','www.omdbapi.com','www.tvmaze.com','frankfurter.dev','github.com']);
+const approvedHosts = new Set(['superduperbundle.com','store.steampowered.com','www.gog.com','myanimelist.net','www.themoviedb.org','developer.themoviedb.org','www.omdbapi.com','www.tvmaze.com','frankfurter.dev','www.cheapshark.com','github.com']);
 const rendererRoot = path.join(app.getAppPath(), 'dist');
 let win;
 let store;
 let api;
 let secrets;
 let playnite;
+let lookupCover;
 let localPlayniteId;
 let closing = false;
 const coversRoot = path.join(app.getPath('userData'), 'covers');
@@ -106,6 +108,11 @@ async function chooseFile(name, extensions, defaultPath) {
 }
 const handlers = {
   snapshot,
+  'favorite-set': ({ id, value }) => {
+    const item = store.get('library',id);
+    if (item?.type !== 'game' || typeof value !== 'boolean') throw Error('Juego o favorito inválido.');
+    return store.saveItem({...item,favorite:value,favoriteOverride:value});
+  },
   'item-save': (input) => store.transaction(() => {
     const previous = input.id && store.get('library',input.id);
     const item = store.saveItem(input);
@@ -141,6 +148,14 @@ const handlers = {
     return api.episodes(item,season);
   },
   prices: ({query,steamId}) => api.prices(query,steamId),
+  'price-alternatives': ({query,steamId}) => {
+    const title = stripText(query,150);
+    const id = /^\d{1,12}$/.test(steamId || '') ? String(steamId) : '';
+    if (!id && title.length < 2) throw Error('Introduce el nombre del juego.');
+    return api.gameSearch.alternatives(title,id);
+  },
+  'price-offers': (id) => api.gameSearch.offers(id),
+  'game-cover': (id) => lookupCover(store.get('library',id)),
   'exchange-rates': () => api.exchangeRates(),
   'open-external': openExternal,
   'poster-pick': async () => {
@@ -230,9 +245,17 @@ async function createWindow(uiSession) {
   await win.loadURL(entry);
   if (smoke) {
     const ready = await win.webContents.executeJavaScript(
-      "window.vitrio.call('snapshot').then(result => result.ok && !!document.querySelector('main h1'))"
+      "(async () => {" +
+      " const find = () => document.querySelector('button[aria-label=\"Marcar favorito Juego de prueba\"]');" +
+      " for (let i=0; i<30 && !find(); i++) await new Promise(resolve => setTimeout(resolve,100));" +
+      " if (!find()) return false; find().click();" +
+      " for (let i=0; i<30; i++) {" +
+      "   const result = await window.vitrio.call('snapshot');" +
+      "   if (result.ok && result.data.items[0]?.favorite && document.querySelector('button[aria-label=\"Quitar favorito Juego de prueba\"]')) return true;" +
+      "   await new Promise(resolve => setTimeout(resolve,100));" +
+      " } return false; })()"
     );
-    if (!ready) throw Error('El instalador no pudo abrir la biblioteca de Vitrio.');
+    if (!ready) throw Error('El instalador no pudo abrir la biblioteca o guardar un favorito.');
   }
 }
 
@@ -244,6 +267,16 @@ app.whenReady().then(async () => {
   store = openStore(capture || smoke ? ':memory:' : path.join(dir,'library.sqlite'));
   secrets = credentials(dir);
   api = createApi(store,secrets,openExternal);
+  lookupCover = !capture && !smoke ? createCoverLookup({
+    store, directory:coversRoot, findSteamId:api.gameSearch.coverSteamId,
+    toThumbnail: (bytes) => {
+      const source = nativeImage.createFromBuffer(bytes);
+      const {width,height} = source.getSize();
+      if (!width || !height) return null;
+      const scale = Math.min(1,320/width,480/height);
+      return (scale < 1 ? source.resize({width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))}) : source).toJPEG(85);
+    },
+  }) : () => null;
   playnite = createPlayniteLink(store,importPlaynite);
   const playniteFile = !capture && !smoke && playniteDefaultFile();
   if (playniteFile) {
@@ -251,6 +284,7 @@ app.whenReady().then(async () => {
     if (/^[a-f0-9-]{36}$/i.test(id)) localPlayniteId = id;
   }
   if (capture) require('./demo.cjs').seed(store);
+  if (smoke) store.saveItem({ id:'startup-check', type:'game', title:'Juego de prueba' });
   for (const [method,handler] of Object.entries(handlers)) {
     ipcMain.handle('vitrio:' + method,async (event,input) => {
       if (event.sender !== win?.webContents || event.senderFrame?.url !== entry) throw Error('Origen de solicitud inválido.');

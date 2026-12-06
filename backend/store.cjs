@@ -4,7 +4,7 @@ const { coverName } = require('./covers.cjs');
 
 const types = ['anime', 'movie', 'series', 'game'];
 const statuses = ['pending', 'watching', 'finished', 'on_hold', 'dropped'];
-const defaults = { theme: 'dark', accent: 'mint', frame: 'glow', region: 'MX', currency:'MXN', offline: false };
+const defaults = { theme:'dark', accent:'mint', surface:'forest', frame:'glow', region:'MX', currency:'MXN', offline:false };
 const stripText = (value, max = 4000) => String(value ?? '').trim().slice(0, max);
 const key = (value) => stripText(value, 240);
 const unique = (values) => [...new Set(values.map((value) => stripText(value, 120)).filter(Boolean))];
@@ -107,8 +107,8 @@ function openStore(path) {
   function saveSettings(input) {
     const current = settings();
     for (const [name, allowed] of Object.entries({
-      theme: ['dark', 'light', 'system'], accent: ['mint', 'orchid', 'amber', 'ocean', 'rose', 'slate'],
-      frame: ['glow', 'line', 'none'], currency:['MXN','USD','EUR'],
+      theme:['dark','light','system'], accent:['mint','orchid','amber','ocean','rose','slate','coral','lime','teal','ruby'],
+      surface:['forest','graphite','navy'], frame:['glow','line','double','dashed','none'], currency:['MXN','USD','EUR'],
     })) {
       if (allowed.includes(input[name])) current[name] = input[name];
     }

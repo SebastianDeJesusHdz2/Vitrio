@@ -3,17 +3,20 @@
  import {icons} from './icons.js';
  import art from './demo-art.png';
  import {convertOffer} from './currency.mjs';
- const nav=[['anime','Anime','Tu lista, tus episodios y calificaciones.'],['movie','Cine','Tus películas vistas, pendientes y listas.'],['series','Series','Tu progreso por temporada.'],['game','Videojuegos','Tu colección y precios de juegos.']];
+ const nav=[['game','Videojuegos','Tu colección y precios de juegos.'],['anime','Anime','Tu lista, tus episodios y calificaciones.'],['movie','Cine','Tus películas vistas, pendientes y listas.'],['series','Series','Tu progreso por temporada.']];
  const states={pending:'Pendiente',watching:'En curso',finished:'Terminada',on_hold:'En pausa',dropped:'Abandonada'};
- const providers={mal:'MyAnimeList',tmdb:'TMDB',omdb:'OMDb',tvmaze:'TVmaze',prices:'SuperDuperBundle',exchange:'Frankfurter'};
+ const providers={mal:'MyAnimeList',tmdb:'TMDB',omdb:'OMDb',tvmaze:'TVmaze',prices:'SuperDuperBundle',cheapshark:'CheapShark',exchange:'Frankfurter'};
  const keys=[['malClient','MyAnimeList','ID de cliente','https://myanimelist.net/apiconfig'],['tmdb','TMDB','Token de lectura','https://www.themoviedb.org/settings/api'],['omdb','OMDb','Clave de OMDb','https://www.omdbapi.com/apikey.aspx']];
- const colors=[['mint','Menta','#a4ebbc'],['orchid','Orquídea','#c5afff'],['amber','Ámbar','#f0c77a'],['ocean','Océano','#8acff1'],['rose','Rosa arcilla','#f0aeb1'],['slate','Azul tinta','#aabefb']];
+ const colors=[['mint','Menta','#a4ebbc'],['orchid','Orquídea','#c5afff'],['amber','Ámbar','#f0c77a'],['ocean','Océano','#8acff1'],['rose','Rosa arcilla','#f0aeb1'],['slate','Azul tinta','#aabefb'],['coral','Coral','#ffa88a'],['lime','Lima','#cee78b'],['teal','Turquesa','#77e2d6'],['ruby','Rubí','#fb9fb3']];
  const settingsTabs=[['appearance','Apariencia','palette'],['libraries','Bibliotecas','link'],['prices','Precios','tag'],['apis','APIs','key'],['collection','Exportación y respaldo','export']];
  const currencies=[['MXN','Peso mexicano'],['USD','Dólar estadounidense'],['EUR','Euro']];
  let db=$state({items:[],lists:[],settings:{theme:'dark',accent:'mint',frame:'glow',currency:'MXN'},configured:{},conflicts:[],api:{}});
  let page=$state('game'),query=$state(''),filter=$state(''),listId=$state('');
  let shop=$state(''), settingsSection=$state('appearance'), exchange=$state(null);
  let result=$state(null),offerIndex=$state(0),edit=$state(null),season=$state(1),episodes=$state(null);
+ let primaryPrices=$state(null), alternatePrices=$state(null), priceSource=$state('primary'), activeOfferLoad=0, comparisonSteamId='';
+ let learnedCovers=$state({}), brokenCovers=$state({});
+ const requestedCovers=new Set();
  let modal=$state(''),listName=$state(''),exportList=$state(''),covers=$state(false);
  let busy=$state(''),note=$state(''),bad=$state(false),secret=$state({});
  let timer, request=0, loaded=0;
@@ -28,9 +31,25 @@
  const svg=name=>icons[name]||icons.spark;
  const artStyle=index=>'background-image:url('+art+');background-position:'+((index%4)*100/3)+'% '+(index>=4?100:0)+'%';
  const money=(value,unit='USD')=>new Intl.NumberFormat('es-MX',{style:'currency',currency:/^[A-Z]{3}$/.test(unit)?unit:'USD',currencyDisplay:'code'}).format(Number(value));
- const posterOf=item=>item.poster&&(!db.settings.offline||item.poster.startsWith('data:'))?item.poster:
-  (item.copies.find(copy=>!copy.missing&&copy.cover)?.cover || item.copies.find(copy=>copy.cover)?.cover);
- const posterSrc=item=>{const value=posterOf(item);return value&&/^[a-f0-9]{32}-\d+-\d+\.jpg$/i.test(value)?'vitrio://app/covers/'+value:value;};
+ const posterUrl=value=>value&&/^[a-f0-9]{32}-\d+-\d+\.jpg$/i.test(value)?'vitrio://app/covers/'+value:value;
+ const posterSrc=item=>{
+  const personal=item.poster&&(!db.settings.offline||item.poster.startsWith('data:'))?item.poster:'';
+  return [personal,...item.copies.filter(copy=>!copy.missing).map(copy=>copy.cover),learnedCovers[item.id]]
+   .map(posterUrl).find(value=>value&&!brokenCovers[value]);
+ };
+ const coverHue=title=>Array.from(title.toLowerCase()).reduce((n,ch)=>(n*31+ch.codePointAt(0))%360,0);
+ async function loadCover(item){
+  if(item.type!=='game'||db.capture||posterSrc(item)||requestedCovers.has(item.id))return;
+  requestedCovers.add(item.id);
+  try{const file=await call('game-cover',item.id);if(file)learnedCovers[item.id]=file;}catch{/* La carátula de título sigue visible. */}
+ }
+ function observeCover(node,item){
+  const observer=new IntersectionObserver((entries)=>{
+   if(entries.some(entry=>entry.isIntersecting)){observer.disconnect();void loadCover(item);}
+  },{rootMargin:'160px'});
+  observer.observe(node);
+  return {destroy:()=>observer.disconnect()};
+ }
  const launchable=copy=>db.localPlayniteId&&copy.id.startsWith(db.localPlayniteId+'/')&&copy.installed&&!copy.missing;
  async function call(name,input){
   if(!window.vitrio) throw Error('Abre Vitrio desde la aplicación de escritorio.');
@@ -41,31 +60,88 @@
  async function load(){const serial=++loaded;const next=await call('snapshot');if(serial===loaded)db=next;}
  function toast(text,error=false){clearTimeout(timer);note=text;bad=error;timer=setTimeout(()=>note='',5000);}
  async function run(label,action,quiet=false){if(busy)return;busy=label;try{await action();}catch(e){if(!quiet)toast(e.message,true);}finally{busy='';}}
- function clearSearch(){result=null;request++;}
+ function clearSearch(){result=null;primaryPrices=null;alternatePrices=null;priceSource='primary';comparisonSteamId='';request++;activeOfferLoad++;}
  function navigate(next){page=next;query='';filter='';shop='';listId='';clearSearch();document.querySelector('main')?.scrollTo(0,0);if(next==='anime'&&db.account&&!db.settings.offline)sync(false);}
  function openSettings(tab='appearance'){settingsSection=tab;navigate('settings');}
  function close(){edit=null;modal='';}
  onMount(()=>{
-  load().then(async()=>{if(!db.capture)return;for(const [view,name] of [['game','videojuegos'],['anime','anime'],['settings','configuracion']]){navigate(view);await tick();await new Promise(r=>setTimeout(r,480));await call('capture',name);}await call('capture-exit');}).catch(e=>{console.error(e);toast(e.message,true);});
+  load().then(async()=>{
+   if(!db.capture)return;
+   const sample=new Image();
+   sample.src=art;
+   await sample.decode();
+   for(const [view,name] of [['anime','anime'],['settings','configuracion'],['game','videojuegos']]){
+    navigate(view);await tick();await new Promise(r=>setTimeout(r,850));await call('capture',name);
+   }
+   await call('capture-exit');
+  }).catch(e=>{console.error(e);toast(e.message,true);});
   return window.vitrio?.onLibraryChange(()=>load().catch(e=>toast(e.message,true)));
  });
  function setting(values){run('Guardando',async()=>{await call('settings-save',values);await load();if(values.currency&&result?.provider==='prices')void updateExchange(result.data);});}
  function open(value={}){edit={type:page,title:query.trim(),status:'pending',year:0,score:0,episodes:[],episodeCounts:{},...value};season=1;episodes=null;}
- function save(){run('Guardando',async()=>{const saved=await call('item-save',{...edit});close();await load();toast('Ficha guardada');if(saved.provider==='mal'&&db.account&&!db.settings.offline)setTimeout(()=>sync(true,false),350);});}
- function fav(item){run('Guardando',async()=>{await call('item-save',{...item,favorite:!item.favorite,favoriteOverride:!item.favorite});await load();});}
+ function save(){run('Guardando',async()=>{const saved=await call('item-save',$state.snapshot(edit));close();await load();toast('Ficha guardada');if(saved.provider==='mal'&&db.account&&!db.settings.offline)setTimeout(()=>sync(true,false),350);});}
+ function fav(item){run('Guardando',async()=>{await call('favorite-set',{id:item.id,value:!item.favorite});await load();});}
  async function updateExchange(games){
   if(!games.some(game=>game.offers.some(offer=>offer.currency!==db.settings.currency)))return;
   try{exchange=await call('exchange-rates');}catch{/* Las ofertas siguen disponibles en su moneda original. */}
  }
  function remove(){if(edit?.id&&window.confirm('¿Quitar esta ficha de Vitrio y sus listas?'))run('Quitando',async()=>{await call('item-delete',edit.id);close();await load();});}
  function sync(force,noisy=force){run('Sincronizando',async()=>{try{const r=await call('mal-sync',{force});if(noisy)toast(r.unchanged?'Sincronización reciente.':r.count+' títulos leídos · '+r.pushed+' cambios enviados');}finally{await load();}},!noisy);}
- function remote(provider){
+ function remote(provider,steamId=''){
   if(query.trim().length<2)return;
   const turn=++request, term=query.trim(), type=page;
-  run(type==='game'?'Comparando':'Buscando',async()=>{try{
-   const response=await call(type==='game'?'prices':'search',{type,query:term,provider});
-   if(turn===request){result={...response,provider:provider||(type==='game'?'prices':type==='anime'?'mal':'tmdb')};offerIndex=0;if(type==='game')void updateExchange(response.data);}
+  if(type==='game'){
+   comparisonSteamId=steamId;
+   run('Comparando',async()=>{
+    try {
+     let first;
+     let primaryError;
+     try{first=await call('prices',{query:term,steamId});}catch(error){primaryError=error;}
+     if(turn!==request)return;
+     primaryPrices=first||null;alternatePrices=null;offerIndex=0;priceSource='primary';
+     result={...(first||{data:[]}),provider:'prices'};
+     if(first?.matching){void updateExchange(first.data);return;}
+     try{await showAlternate(term,turn);}catch(error){if(!first)throw primaryError||error;}
+    } finally {await load();}
+   });
+   return;
+  }
+  run('Buscando',async()=>{try{
+   const response=await call('search',{type,query:term,provider});
+   if(turn===request)result={...response,provider:provider||(type==='anime'?'mal':'tmdb')};
   }finally{await load();}});
+ }
+ async function showAlternate(term,turn=request){
+  const response=await call('price-alternatives',{query:term,steamId:comparisonSteamId});
+  if(turn!==request)return;
+  alternatePrices={...response,data:response.data.map(game=>({...game,offers:[]}))};
+  if(!alternatePrices.data.length){
+   if(!primaryPrices?.data.length)result={...alternatePrices,provider:'prices'};
+   return;
+  }
+  priceSource='alternate';offerIndex=0;
+  result={...alternatePrices,provider:'prices'};
+  await selectOffer(0);
+ }
+ async function selectOffer(index){
+  offerIndex=index;
+  if(priceSource!=='alternate')return;
+  const game=alternatePrices?.data[index];
+  if(!game)return;
+  const token=++activeOfferLoad;
+  try{
+   const details=await call('price-offers',game.id);
+   if(token!==activeOfferLoad||priceSource!=='alternate'||!result)return;
+   const data=alternatePrices.data.map((entry,indexInList)=>indexInList===index?{...entry,offers:details.offers}:entry);
+   alternatePrices={...alternatePrices,data,saved:details.saved,stale:details.stale};result={...alternatePrices,provider:'prices'};
+   void updateExchange(data);
+  }catch(error){if(token===activeOfferLoad)toast(error.message,true);}
+ }
+ function alternateSearch(){
+  if(priceSource==='alternate'){
+   activeOfferLoad++;priceSource='primary';offerIndex=0;result={...(primaryPrices||{data:[]}),provider:'prices'};return;
+  }
+  run('Buscando en CheapShark',async()=>{await showAlternate(query.trim());if(!alternatePrices?.data.length)toast('CheapShark no encontró otra edición para esa búsqueda.');});
  }
  function importFile(kind,watch=false){run('Importando',async()=>{const r=await call(kind,{watch,auto:watch});if(r===null)return;await load();toast(watch?'Playnite conectado.':r.unchanged?'Archivo ya importado.':kind==='playnite-import'?r.count+' copias leídas.':kind==='mal-xml'?r+' títulos importados.':r.items+' títulos restaurados.');});}
  function disconnectPlaynite(){run('Desconectando Playnite',async()=>{await call('playnite-stop');await load();toast('Playnite desconectado. Tus juegos importados siguen en Vitrio.');});}
@@ -83,7 +159,7 @@
 </script>
 
 <svelte:window onkeydown={event=>{if(event.key==='Escape')close();}}/>
-<div class="shell" data-theme={db.settings.theme} data-accent={db.settings.accent} data-frame={db.settings.frame}>
+<div class="shell" data-theme={db.settings.theme} data-accent={db.settings.accent} data-frame={db.settings.frame} data-surface={db.settings.surface}>
  <header class="topbar">
   <button class="brand" onclick={()=>navigate('game')}><span class="mark"><i></i><i></i><i></i></span><span>Vitrio</span></button>
   <nav aria-label="Apartados">
@@ -119,19 +195,23 @@
      <section class="panel"><h2>Conflictos de sincronización</h2>{#each db.conflicts as conflict}<div class="row"><strong>{db.items.find(x=>x.id===conflict.id)?.title}</strong>{#each [['local','Conservar Vitrio'],['remote','Usar MyAnimeList']] as [choice,label]}<button class="small" onclick={()=>run('Resolviendo',async()=>{await call('conflict-resolve',{id:conflict.id,choice});await load();})}>{label}</button>{/each}</div>{/each}</section>
     {/if}
     {#if result}
-     <section class="panel result"><div class="split"><div><h2>{result.provider==='prices'?'Comparación de precios':'Resultados de '+providers[result.provider]}</h2>{#if result.stale}<small>Resultado guardado · {date(result.saved)}</small>{/if}</div><button class="text" onclick={()=>result=null}>Cerrar</button></div>
+     <section class="panel result"><div class="split"><div><h2>{result.provider==='prices'?'Comparación de precios':'Resultados de '+providers[result.provider]}</h2>{#if result.stale}<small>Resultado guardado · {date(result.saved)}</small>{/if}</div><button class="text" onclick={clearSearch}>Cerrar</button></div>
      {#if result.provider==='prices'}
+      <div class="actions price-sources">
+       <button class="small" disabled={!!busy} onclick={alternateSearch}>{priceSource==='alternate'?'Ver SuperDuperBundle':'Buscar también en CheapShark'}</button>
+       <small>Fuente · {priceSource==='alternate'?'CheapShark':'SuperDuperBundle'}</small>
+      </div>
       {#if result.data.length}
        {@const game=result.data[offerIndex]}
-       {#if result.data.length>1}<select aria-label="Elegir juego" bind:value={offerIndex}>{#each result.data as record,index}<option value={index}>{record.name}</option>{/each}</select>{/if}
+       {#if result.data.length>1}<select aria-label="Elegir juego" value={offerIndex} onchange={e=>selectOffer(Number(e.currentTarget.value))}>{#each result.data as record,index}<option value={index}>{record.name}</option>{/each}</select>{/if}
        <div class="split price-head"><h3>{game.name}</h3><select aria-label="Moneda de precios" value={db.settings.currency} onchange={e=>setting({currency:e.currentTarget.value})}>{#each currencies as [code,label]}<option value={code}>{code} · {label}</option>{/each}</select></div>
        <p class="muted">Confirma la región, edición y total en la tienda.{exchange?.data.date?' Conversión de referencia del '+exchange.data.date+'.':''}</p>
        {#each game.offers as offer}
         {@const converted=convertOffer(offer.price,offer.currency,db.settings.currency,exchange?.data.rates)}
         <div class="row"><div><strong>{offer.store_name||offer.store}</strong><small>{offer.drm||'Activación por confirmar'} · {offer.region||'Región por confirmar'}{offer.checked_at?' · '+date(Date.parse(offer.checked_at)):''}</small></div>
-         <div class="price-value"><strong>{converted!==null?'≈ '+money(converted,db.settings.currency):money(offer.price,offer.currency)}</strong>{#if converted!==null}<small>{money(offer.price,offer.currency)} original</small>{/if}</div></div>
-       {:else}<p>Sin ofertas disponibles.</p>{/each}
-       <button class="text" onclick={()=>external(game.url)}>Precios de SuperDuperBundle ↗</button>
+         <div class="price-value"><strong>{converted!==null?'≈ '+money(converted,db.settings.currency):money(offer.price,offer.currency)}</strong>{#if converted!==null}<small>{money(offer.price,offer.currency)} original</small>{/if}{#if offer.url}<button class="text" onclick={()=>external(offer.url)}>Ver oferta ↗</button>{/if}</div></div>
+       {:else}<p>Sin ofertas disponibles para esta edición.</p>{/each}
+       {#if priceSource==='primary'&&game.url}<button class="text" onclick={()=>external(game.url)}>Precios de SuperDuperBundle ↗</button>{/if}
       {:else}<p>Sin coincidencias en el comparador.</p>{/if}
       <div class="actions"><button class="small" onclick={()=>external('https://store.steampowered.com/search/?term='+encodeURIComponent(query))}>Buscar en Steam ↗</button><button class="small" onclick={()=>external('https://www.gog.com/en/games?query='+encodeURIComponent(query))}>Buscar en GOG ↗</button></div>
      {:else}
@@ -143,9 +223,15 @@
     {#if shown.length}
      <div class="grid">{#each shown as item (item.id)}<article class="card" class:favorite-card={item.favorite}>
       <button class="card-body" aria-label={'Abrir '+item.title} onclick={()=>open(item)}>
-       <div class="cover" class:demo={item.demo!==null} style={item.demo!==null?artStyle(item.demo):''}>
-        {#if item.demo===null}<span>{@html svg(page)}</span>{/if}
-        {#if posterSrc(item)}<img src={posterSrc(item)} alt="" loading="lazy" decoding="async" onerror={e=>e.currentTarget.hidden=true}>{/if}
+       <div class="cover" class:demo={item.demo!==null} class:cover-title={page==='game'&&item.demo===null} style={item.demo!==null?artStyle(item.demo):''} style:--cover-hue={coverHue(item.title)} use:observeCover={item}>
+        {#if item.demo===null}
+         {#if page==='game'}<div class="generated-cover" aria-hidden="true"><span>{@html svg('game')}</span><strong>{item.title}</strong></div>
+         {:else}<span>{@html svg(page)}</span>{/if}
+        {/if}
+        {#if posterSrc(item)}
+         {@const image=posterSrc(item)}
+         <img src={image} alt="" loading="lazy" decoding="async" onerror={()=>{brokenCovers[image]=true;void loadCover(item);}}>
+        {/if}
         {#if page==='game'&&item.copies.some(copy=>copy.installed&&!copy.missing)}<small class="installed-badge">Instalado</small>{/if}
        </div>
        <div class="card-text"><h3>{item.title}</h3><p>{page==='game'?[...new Set(item.copies.filter(c=>!c.missing).map(c=>c.source))].join(' · ')||'Sin copia activa':states[item.status]}{item.year?' · '+item.year:''}</p></div>
@@ -175,7 +261,8 @@
     <div class="panel-head"><span class="tile">{@html svg('palette')}</span><div><h2>Apariencia</h2><p>Elige cómo se ve tu biblioteca.</p></div></div>
     <div class="row"><strong>Tema</strong><div class="segment">{#each [['dark','Oscuro'],['light','Claro'],['system','Sistema']] as [id,label]}<button class:selected={db.settings.theme===id} onclick={()=>setting({theme:id})}>{label}</button>{/each}</div></div>
     <div class="row"><strong>Color de acento</strong><div class="swatches">{#each colors as [id,label,color]}<button style:--sample={color} class:selected={db.settings.accent===id} title={label} aria-label={label} onclick={()=>setting({accent:id})}><i></i></button>{/each}</div></div>
-    <div class="row"><strong>Marco de favoritos</strong><select aria-label="Marco de favoritos" value={db.settings.frame} onchange={e=>setting({frame:e.currentTarget.value})}><option value="glow">Resplandor</option><option value="line">Línea</option><option value="none">Sin marco</option></select></div>
+    <div class="row"><strong>Color de fondo</strong><select aria-label="Color de fondo" value={db.settings.surface} onchange={e=>setting({surface:e.currentTarget.value})}><option value="forest">Bosque</option><option value="graphite">Grafito</option><option value="navy">Medianoche</option></select></div>
+    <div class="row"><strong>Marco de favoritos</strong><select aria-label="Marco de favoritos" value={db.settings.frame} onchange={e=>setting({frame:e.currentTarget.value})}><option value="glow">Resplandor</option><option value="line">Línea</option><option value="double">Doble línea</option><option value="dashed">Punteado</option><option value="none">Sin marco</option></select></div>
     <div class="frame favorite-card"><span class="tile">{@html svg('star')}</span><div><strong>Vista previa</strong><small>Juegos favoritos</small></div></div>
    </section>
    {:else if settingsSection==='libraries'}
@@ -238,6 +325,9 @@
       {#if edit.copies?.length}<div class="copies">{#each edit.copies as copy}<div><strong>{copy.source}</strong><small>{copy.missing?'Ausente en la última importación':copy.installed?'Instalado según Playnite':copy.platforms.join(' · ')||'Plataforma sin registrar'}</small>
        {#if launchable(copy)}<button type="button" class="small" onclick={()=>run('Abriendo Playnite',()=>call('playnite-launch',{id:edit.id,copyId:copy.id}))}>Jugar con Playnite ↗</button>{/if}
       </div>{/each}</div>{/if}
+      {#if edit.type==='game'}
+       <div class="actions"><button type="button" class="small" onclick={()=>{const title=edit.title,id=edit.steamId;close();clearSearch();query=title;remote(undefined,id);}}>Comparar precios de este juego</button></div>
+      {/if}
       <label>Notas<textarea rows="2" maxlength="4000" bind:value={edit.notes}></textarea></label>
       <div class="actions"><button type="button" class="small" onclick={()=>run('Cargando portada',async()=>{const poster=await call('poster-pick');if(poster&&edit)edit.poster=poster;})}>Elegir portada local</button>{#if edit.poster}<button class="text" type="button" onclick={()=>edit.poster=''}>Quitar portada</button>{/if}</div>
       {#if edit.id&&db.lists.length&&['movie','series'].includes(edit.type)}<fieldset><legend>Listas</legend>{#each db.lists as list}<label class="check"><input type="checkbox" checked={list.items.includes(edit.id)} onchange={()=>listToggle(list)}>{list.name}</label>{/each}</fieldset>{/if}

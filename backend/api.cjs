@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const http = require('node:http');
 const { stripText } = require('./store.cjs');
+const { createGameSearch, titleScore } = require('./game-search.cjs');
 
 const hour = 3600000;
 const day = 24 * hour;
@@ -8,6 +9,7 @@ const MAL_REDIRECT = 'http://127.0.0.1:34191/callback';
 const policy = {
   mal: { gap: 1000, quota: 400 }, tmdb: { gap: 500, quota: 500 }, omdb: { gap: 1000, quota: 200 },
   tvmaze: { gap: 1000, quota: 400 }, prices: { gap: 1000, quota: 400 }, exchange:{gap:1000,quota:3},
+  cheapshark:{gap:1250,quota:105},
 };
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const collection = (value) => Array.isArray(value) ? value : [];
@@ -197,7 +199,8 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
         name: game.name, url: game.url, currency: game.currency || 'USD', state: game.state, steamId: game.steam_app_id,
         offers: collection(game.offers).map((offer) => ({ ...offer, currency: offer.currency || game.currency || 'USD' })),
       }));
-    });
+    }).then((result) => ({...result, matching:result.data.some((game) =>
+      game.offers.length && (params.steam_id || titleScore(game.name,term) >= 2))}));
   }
   function exchangeRates() {
     return cached('exchange','EUR-USD-MXN',day,async () => {
@@ -401,6 +404,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     store.remove('config', 'malSync');
   }
   return { credentials, account, authorization, search, episodes, prices, exchangeRates, sync, saveProgress, resolveConflict,
+    gameSearch:createGameSearch({request,cached}),
     disconnect: () => { secrets.set('malToken', null); store.remove('config','malSync'); },
     status: () => Object.fromEntries(Object.keys(policy).map((name) => [name, store.get('config','api:' + name) || {}])) };
 }
