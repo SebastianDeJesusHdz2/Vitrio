@@ -1,0 +1,76 @@
+name: Compilar y publicar Vitrio
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: win
+          - runner: ubuntu-24.04
+            target: linux
+    runs-on: ${{ matrix.runner }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+      - if: runner.os == 'Linux'
+        name: Herramientas de empaquetado de Linux
+        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 rpm fakeroot
+      - run: npm ci
+      - run: npm test
+      - run: npm run pack:${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.target }}
+          path: |
+            release/*.exe
+            release/*.deb
+            release/*.AppImage
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    needs: package
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: release
+          merge-multiple: true
+      - name: Empaquetar el puente de Playnite
+        run: |
+          extension="$PWD/release/VitrioBridge.pext"
+          cd integrations/playnite/VitrioBridge
+          zip -q "$extension" extension.yaml VitrioBridge.psm1
+      - name: Publicar todos los instaladores juntos
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          test "$GITHUB_REF_NAME" = "v$version"
+          set -- release/*.exe release/*.deb release/*.AppImage release/*.pext
+          for file do test -s "$file"; done
+          (cd release && sha256sum *.exe *.deb *.AppImage *.pext > SHA256SUMS.txt)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --verify-tag --title "Vitrio $version" --notes "Primera versión preliminar. Incluye instaladores x64 de Windows y Linux y el puente de Playnite 10."
+          fi

@@ -1,0 +1,194 @@
+const { DatabaseSync } = require('node:sqlite');
+const { createHash, randomUUID } = require('node:crypto');
+
+const types = ['anime', 'movie', 'series', 'game'];
+const statuses = ['pending', 'watching', 'finished', 'on_hold', 'dropped'];
+const defaults = { theme: 'dark', accent: 'mint', frame: 'glow', region: 'MX', offline: false };
+const stripText = (value, max = 4000) => String(value ?? '').trim().slice(0, max);
+const key = (value) => stripText(value, 240);
+const unique = (values) => [...new Set(values.map((value) => stripText(value, 120)).filter(Boolean))];
+const safeUrl = (value) => {
+  if (typeof value === 'string' && value.length <= 1100000 && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value)) return value;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' ? url.href : '';
+  } catch { return ''; }
+};
+
+function itemFrom(raw) {
+  const title = stripText(raw.title, 300);
+  if (!title || !types.includes(raw.type)) throw Error('La ficha tiene un tipo o título inválido.');
+  const provider = ['manual', 'mal', 'tmdb', 'omdb', 'tvmaze', 'playnite'].includes(raw.provider) ? raw.provider : 'manual';
+  const externalId = key(raw.externalId);
+  if (provider === 'mal' && !/^\d+$/.test(externalId)) throw Error('Identificador de MyAnimeList inválido.');
+  const id = provider !== 'manual' && externalId ? [raw.type, provider, externalId].join(':') : key(raw.id) || randomUUID();
+  const progress = typeof raw.progress === 'object' && raw.progress !== null ? raw.progress : {};
+  return {
+    id, title, type: raw.type, provider, externalId,
+    year: Math.max(0, Math.min(3000, Number(raw.year) || 0)),
+    status: statuses.includes(raw.status) ? raw.status : 'pending',
+    score: Math.max(0, Math.min(10, Math.floor(Number(raw.score) || 0))),
+    watched: Math.max(0, Math.floor(Number(raw.watched) || 0)),
+    total: Math.max(0, Math.floor(Number(raw.total) || 0)),
+    episodes: Array.isArray(raw.episodes) ? unique(raw.episodes).slice(0, 10000) : [],
+    episodeCounts: Object.fromEntries(Object.entries(progress).filter(([season, count]) => /^\d{1,3}$/.test(season) && Number.isInteger(count) && count >= 0).slice(0, 150)),
+    poster: safeUrl(raw.poster),
+    description: stripText(raw.description),
+    notes: stripText(raw.notes),
+    favorite: raw.favorite === true,
+    copies: (Array.isArray(raw.copies) ? raw.copies : []).filter((copy) => copy && key(copy.id)).slice(0, 1000).map((copy) => ({
+      id: key(copy.id), source: stripText(copy.source, 100), platforms: unique(Array.isArray(copy.platforms) ? copy.platforms : []),
+      installed: copy.installed === true, missing: copy.missing === true,
+    })),
+    steamId: /^\d+$/.test(String(raw.steamId || '')) ? String(raw.steamId) : '',
+    demo: Number.isInteger(raw.demo) ? Math.min(7, Math.max(0, raw.demo)) : null,
+  };
+}
+
+function openStore(path) {
+  const db = new DatabaseSync(path);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS library (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS lists (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS config (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS cache (id TEXT PRIMARY KEY, saved INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+  `);
+  const tables = new Set(['library', 'lists', 'config', 'pending']);
+  function sqlTable(table) {
+    if (!tables.has(table)) throw Error('Tabla inválida.');
+    return table;
+  }
+  const get = (table, id) => {
+    const row = db.prepare('SELECT data FROM ' + sqlTable(table) + ' WHERE id=?').get(id);
+    return row ? JSON.parse(row.data) : undefined;
+  };
+  const all = (table) => db.prepare('SELECT data FROM ' + sqlTable(table)).all().map((row) => JSON.parse(row.data));
+  const put = (table, id, value) => {
+    db.prepare('INSERT INTO ' + sqlTable(table) + ' (id,data) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(id, JSON.stringify(value));
+    return value;
+  };
+  const remove = (table, id) => db.prepare('DELETE FROM ' + sqlTable(table) + ' WHERE id=?').run(id);
+  function transaction(action) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = action();
+      db.exec('COMMIT');
+      return value;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+  function saveItem(input) {
+    const normalized = itemFrom(input);
+    const existing = get('library', normalized.id);
+    const item = itemFrom({ ...existing, ...input, id: normalized.id, progress: input.episodeCounts ?? existing?.episodeCounts ?? input.progress });
+    return put('library', item.id, item);
+  }
+  function listFrom(raw) {
+    const name = stripText(raw.name, 90);
+    if (!name) throw Error('Escribe el nombre de la lista.');
+    return { id: key(raw.id) || randomUUID(), name, items: unique(Array.isArray(raw.items) ? raw.items : []) };
+  }
+  function saveList(raw) {
+    const value = listFrom(raw);
+    return put('lists', value.id, value);
+  }
+  function settings() { return { ...defaults, ...get('config', 'settings') }; }
+  function saveSettings(input) {
+    const current = settings();
+    for (const [name, allowed] of Object.entries({
+      theme: ['dark', 'light', 'system'], accent: ['mint', 'orchid', 'amber', 'ocean'], frame: ['glow', 'line', 'none'],
+    })) {
+      if (allowed.includes(input[name])) current[name] = input[name];
+    }
+    if (/^[A-Z]{2}$/.test(input.region ?? '')) current.region = input.region;
+    if (typeof input.offline === 'boolean') current.offline = input.offline;
+    return put('config', 'settings', current);
+  }
+  function cacheGet(id) {
+    const row = db.prepare('SELECT saved,data FROM cache WHERE id = ?').get(id);
+    return row ? { saved: row.saved, data: JSON.parse(row.data) } : undefined;
+  }
+  function cacheSave(id, value) {
+    db.prepare('INSERT OR REPLACE INTO cache VALUES (?,?,?)').run(id, Date.now(), JSON.stringify(value));
+    db.exec('DELETE FROM cache WHERE saved < (SELECT saved FROM cache ORDER BY saved DESC LIMIT 1 OFFSET 1999)');
+    return value;
+  }
+  function playniteImport(input, text) {
+    if (input.schema !== 1 || !key(input.libraryId) || !Array.isArray(input.games) || input.complete !== true) {
+      throw Error('La exportación de Playnite está incompleta o tiene un formato incompatible.');
+    }
+    if (input.games.length > 100000 || input.games.some((game) => !game || !key(game.id) || !stripText(game.title, 300))) {
+      throw Error('La exportación contiene juegos inválidos.');
+    }
+    const hash = createHash('sha256').update(text).digest('hex');
+    const configKey = 'playnite:' + key(input.libraryId);
+    const existingImport = get('config', configKey);
+    if (existingImport?.hash === hash) return { unchanged: true };
+    const importedAt = Date.parse(input.generatedAt);
+    if (!Number.isFinite(importedAt)) throw Error('La exportación tiene una fecha inválida.');
+    if (existingImport?.importedAt > importedAt) throw Error('Ya hay una exportación más reciente de esta biblioteca.');
+    return transaction(() => {
+      const prefix = key(input.libraryId) + '/';
+      const previous = all('library').filter((item) => item.type === 'game');
+      const byCopy = new Map(previous.flatMap((item) => item.copies.map((copy) => [copy.id, item.id])));
+      const bySteam = new Map(previous.filter((item) => item.provider === 'playnite' && item.steamId).map((item) => [item.steamId, item.id]));
+      const grouped = new Map();
+      for (const game of input.games) {
+        const copyId = prefix + key(game.id);
+        const steamId = /^\d+$/.test(String(game.steamId || '')) ? String(game.steamId) : '';
+        const name = stripText(game.title, 300);
+        const identity = byCopy.get(copyId) || bySteam.get(steamId) || ['game', 'playnite', steamId ? 'steam/' + steamId : copyId].join(':');
+        if (steamId) bySteam.set(steamId, identity);
+        if (!grouped.has(identity)) grouped.set(identity, { name, steamId, year: game.year, copies: new Map() });
+        grouped.get(identity).copies.set(copyId, {
+          id: copyId, source: game.source || 'Playnite', platforms: game.platforms, installed: game.installed,
+        });
+      }
+      for (const item of previous) {
+        if (!item.copies.some((copy) => copy.id.startsWith(prefix))) continue;
+        if (!grouped.has(item.id)) grouped.set(item.id, { name: item.title, steamId: item.steamId, copies: new Map() });
+      }
+      for (const [id, group] of grouped) {
+        const old = get('library', id);
+        const retained = (old?.copies || []).filter((copy) => !group.copies.has(copy.id)).map((copy) =>
+          copy.id.startsWith(prefix) ? { ...copy, missing: true } : copy);
+        saveItem({ ...old, id, type: 'game', title: group.name, provider: 'playnite', externalId: id.slice('game:playnite:'.length), copies: [...group.copies.values(), ...retained], steamId: group.steamId || old?.steamId, year: group.year || old?.year });
+      }
+      const info = { hash, importedAt, count: input.games.length };
+      put('config', configKey, info);
+      put('config', 'lastPlaynite', info);
+      return info;
+    });
+  }
+  function backup() {
+    return { schema: 1, createdAt: new Date().toISOString(), library: all('library'), lists: all('lists'), settings: settings(),
+      pending: all('pending').filter((entry) => entry.account) };
+  }
+  function restore(value) {
+    if (value.schema !== 1 || !Array.isArray(value.library) || !Array.isArray(value.lists) || value.library.length > 100000 || value.lists.length > 5000) {
+      throw Error('Formato de respaldo incompatible.');
+    }
+    const items = value.library.map((item) => itemFrom({ ...item, progress: item.episodeCounts }));
+    const lists = value.lists.map(listFrom);
+    return transaction(() => {
+      items.forEach(saveItem);
+      lists.forEach(saveList);
+      if (value.settings && typeof value.settings === 'object') saveSettings(value.settings);
+      if (Array.isArray(value.pending)) {
+        for (const change of value.pending.slice(0, 5000)) {
+          if (change?.account && items.some((item) => item.id === change.id && item.provider === 'mal')) {
+            put('pending', key(change.id), { id: key(change.id), account: key(change.account), base: change.base || {} });
+          }
+        }
+      }
+      return { items: items.length, lists: lists.length };
+    });
+  }
+  return { db, get, all, put, remove, transaction, saveItem, saveList, settings, saveSettings, cacheGet, cacheSave, playniteImport, backup, restore };
+}
+
+module.exports = { openStore, itemFrom, stripText };

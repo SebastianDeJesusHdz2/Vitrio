@@ -1,0 +1,393 @@
+const crypto = require('node:crypto');
+const http = require('node:http');
+const { stripText } = require('./store.cjs');
+
+const hour = 3600000;
+const day = 24 * hour;
+const MAL_REDIRECT = 'http://127.0.0.1:34191/callback';
+const policy = {
+  mal: { gap: 1000, quota: 400 }, tmdb: { gap: 500, quota: 500 }, omdb: { gap: 1000, quota: 200 },
+  tvmaze: { gap: 1000, quota: 400 }, prices: { gap: 1000, quota: 400 },
+};
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const collection = (value) => Array.isArray(value) ? value : [];
+const yearOf = (value) => Number(String(value || '').slice(0, 4)) || 0;
+const textOnly = (value) => stripText(String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' '));
+const query = (values) => new URLSearchParams(Object.entries(values).filter(([, value]) => value !== undefined));
+
+class RequestError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
+
+function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
+  const inflight = new Map();
+  const queue = [];
+  let active = 0;
+  const providers = new Map();
+  let authRunning = false;
+  let refreshRunning;
+  let syncRunning;
+  function state(name) {
+    if (!providers.has(name)) providers.set(name, { tail: Promise.resolve(), next: 0 });
+    return providers.get(name);
+  }
+  function slot(task) {
+    return new Promise((resolve, reject) => {
+      const work = () => {
+        active += 1;
+        Promise.resolve().then(task).then(resolve, reject).finally(() => {
+          active -= 1;
+          queue.shift()?.();
+        });
+      };
+      if (active < 2) work();
+      else queue.push(work);
+    });
+  }
+  function cached(name, id, ttl, task, { stale = true, emptyTtl = hour, fresh = false } = {}) {
+    const cacheId = name + ':' + id;
+    const previous = ttl ? store.cacheGet(cacheId) : undefined;
+    if (!fresh && previous && Date.now() - previous.saved < (Array.isArray(previous.data) && previous.data.length === 0 ? emptyTtl : ttl)) {
+      return Promise.resolve({ data: previous.data, saved: previous.saved, stale: false });
+    }
+    if (inflight.has(cacheId)) return inflight.get(cacheId);
+    const pending = Promise.resolve().then(task).then((data) => {
+      if (ttl) store.cacheSave(cacheId, data);
+      return { data, saved: Date.now(), stale: false };
+    }).catch((error) => {
+      if (previous && stale && error.status !== 401 && error.status !== 403) {
+        return { data: previous.data, saved: previous.saved, stale: true };
+      }
+      throw error;
+    }).finally(() => inflight.delete(cacheId));
+    inflight.set(cacheId, pending);
+    return pending;
+  }
+  function schedule(name, task) {
+    const gate = state(name);
+    const result = gate.tail.then(async () => {
+      await wait(Math.max(0, gate.next - Date.now()));
+      return slot(async () => {
+        gate.next = Date.now() + policy[name].gap;
+        return task();
+      });
+    });
+    gate.tail = result.catch(() => {});
+    return result;
+  }
+  async function request(name, url, options = {}) {
+    const method = options.method ?? 'GET';
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await schedule(name, async () => {
+          if (store.settings().offline) throw new RequestError('Modo sin conexión activado.', 0);
+          const today = new Date().toLocaleDateString('sv-SE');
+          const stats = store.get('config', 'api:' + name) || {};
+          const count = stats.day === today ? stats.count : 0;
+          if (count >= policy[name].quota) throw new RequestError('Se alcanzó el presupuesto diario de este proveedor.', 429);
+          if (stats.pausedUntil > Date.now()) throw new RequestError('Proveedor en pausa. Puedes seguir usando la biblioteca local.', 429);
+          store.put('config', 'api:' + name, { ...stats, day: today, count: count + 1, last: Date.now() });
+          let response;
+          try {
+            response = await fetcher(url, { ...options, signal: AbortSignal.timeout(10000), redirect: 'error' });
+          } catch {
+            throw new RequestError('El proveedor no respondió. Revisa la conexión.', 503);
+          }
+          if (response.status === 429) {
+            const value = response.headers.get('retry-after');
+            const specified = value !== null && (/^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now());
+            const cooldown = Number.isFinite(specified) && specified > 0 ? specified : Math.min(900000, Math.max(60000, (stats.cooldown || 30000) * 2));
+            store.put('config', 'api:' + name, { day: today, count: count + 1, last: Date.now(), pausedUntil: Date.now() + cooldown, cooldown, reason: 'HTTP 429' });
+            throw new RequestError('El servicio limitó las consultas temporalmente.', 429);
+          }
+          if (response.status === 401 || response.status === 403) throw new RequestError('El proveedor requiere credenciales válidas o permisos adicionales.', response.status);
+          if (!response.ok) throw new RequestError('El proveedor respondió con HTTP ' + response.status + '.', response.status);
+          if (stats.pausedUntil || stats.cooldown) store.put('config', 'api:' + name, { day: today, count: count + 1, last: Date.now() });
+          return response.status === 204 ? {} : response.json();
+        });
+      } catch (error) {
+        if (method !== 'GET' || error.status < 500 || !error.status) throw error;
+        if (attempt >= 2) {
+          const stats = store.get('config', 'api:' + name) || {};
+          store.put('config', 'api:' + name, { ...stats, pausedUntil: Date.now() + 5 * 60000, reason: 'Sin respuesta' });
+          throw error;
+        }
+        await wait(500 * 2 ** attempt + Math.random() * 250);
+      }
+    }
+  }
+  const requireSecret = (name, message) => {
+    const value = secrets.get(name);
+    if (!value) throw Error(message);
+    return value;
+  };
+  function tmdb(path, params) {
+    const token = requireSecret('tmdb', 'Agrega el token de lectura de TMDB en Configuración.');
+    return request('tmdb', 'https://api.themoviedb.org/3/' + path + '?' + query({ language: 'es-MX', ...params }), { headers: { Authorization: 'Bearer ' + token } });
+  }
+  function omdb(params) {
+    const token = requireSecret('omdb', 'Agrega la clave gratuita de OMDb en Configuración.');
+    return request('omdb', 'https://www.omdbapi.com/?' + query({ apikey: token, ...params }));
+  }
+  const tvmaze = (path) => request('tvmaze', 'https://api.tvmaze.com/' + path);
+  function malItem(node) {
+    return { type: 'anime', title: node.title, provider: 'mal', externalId: String(node.id),
+      year: yearOf(node.start_date), total: node.num_episodes, description: node.synopsis,
+      poster: node.main_picture?.large || node.main_picture?.medium };
+  }
+  const malFields = 'id,title,main_picture,num_episodes,start_date,synopsis';
+  async function search(type, term, provider) {
+    term = stripText(term, 160);
+    if (term.length < 2) return { data: [], stale: false };
+    const key = type + ':search:' + term.toLocaleLowerCase('es-MX');
+    if (type === 'anime') {
+      return cached('mal', key, day, async () => {
+        const client = requireSecret('malClient', 'Agrega el ID de cliente de MyAnimeList en Configuración.');
+        const result = await request('mal', 'https://api.myanimelist.net/v2/anime?' + query({ q: term, limit: '20', fields: malFields }), { headers: { 'X-MAL-CLIENT-ID': client } });
+        return collection(result.data).map(({ node }) => malItem(node));
+      });
+    }
+    if (!['movie', 'series'].includes(type)) throw Error('Apartado inválido.');
+    if (type === 'series' && provider === 'tvmaze') {
+      return cached('tvmaze', key, day, async () => collection(await tvmaze('search/shows?' + query({ q: term }))).slice(0, 20).map(({ show }) => ({
+        type, provider: 'tvmaze', externalId: String(show.id), title: show.name, year: yearOf(show.premiered),
+        poster: show.image?.medium, description: textOnly(show.summary),
+      })));
+    }
+    if (type === 'movie' && provider === 'omdb') {
+      return cached('omdb', key, day, async () => {
+        const result = await omdb({ s: term, type });
+        if (result.Response === 'False' && !/not found|too many results/i.test(result.Error || '')) throw Error('OMDb devolvió ' + stripText(result.Error, 120));
+        return collection(result.Search).map((x) => ({ type, provider: 'omdb', externalId: x.imdbID, title: x.Title, year: yearOf(x.Year), poster: x.Poster }));
+      });
+    }
+    return cached('tmdb', key, day, async () => {
+      const result = await tmdb('search/' + (type === 'movie' ? 'movie' : 'tv'), { query: term, page: 1, include_adult: false });
+      return collection(result.results).slice(0, 20).map((x) => ({
+        type, provider: 'tmdb', externalId: String(x.id), title: x.title || x.name,
+        year: yearOf(x.release_date || x.first_air_date), description: x.overview,
+        poster: x.poster_path ? 'https://image.tmdb.org/t/p/w342' + x.poster_path : '',
+      }));
+    });
+  }
+  async function episodes(item, seasonValue) {
+    const season = Number(seasonValue);
+    if (!Number.isInteger(season) || season < 1 || season > 150) throw Error('Temporada inválida.');
+    const external = item.externalId;
+    if (!/^\d+$/.test(external)) return { data: [], stale: false };
+    if (item.provider === 'tvmaze') {
+      const result = await cached('tvmaze', 'episodes:' + external, day, () => tvmaze('shows/' + external + '/episodes'));
+      return { ...result, data: result.data.filter((x) => x.season === season).map((x) => ({ number: x.number, title: x.name })) };
+    }
+    if (item.provider === 'tmdb') {
+      return cached('tmdb', 'episodes:' + external + ':' + season, day, async () => {
+        const result = await tmdb('tv/' + external + '/season/' + season);
+        return collection(result.episodes).map((x) => ({ number: x.episode_number, title: x.name }));
+      });
+    }
+    return { data: [], stale: false };
+  }
+  function prices(term, steamId) {
+    term = stripText(term, 150);
+    if (term.length < 2 && !/^\d+$/.test(steamId ?? '')) throw Error('Introduce el nombre del juego.');
+    const params = /^\d+$/.test(steamId ?? '') ? { steam_id: steamId } : { q: term, limit: 3 };
+    return cached('prices', JSON.stringify(params), 30 * 60000, async () => {
+      const result = await request('prices', 'https://superduperbundle.com/api/v1/lookup/?' + query({ ...params, client: 'vitrio' }));
+      return collection(result.results).map((game) => ({
+        name: game.name, url: game.url, currency: game.currency || 'USD', state: game.state, steamId: game.steam_app_id,
+        offers: collection(game.offers).map((offer) => ({ ...offer, currency: game.currency || 'USD' })),
+      }));
+    });
+  }
+  function credentials() {
+    return { tmdb: !!secrets.get('tmdb'), omdb: !!secrets.get('omdb'), malClient: !!secrets.get('malClient'), secure: secrets.persistent };
+  }
+  function account() {
+    const token = secrets.get('malToken');
+    return token?.account && token?.name ? { id: token.account, name: token.name } : null;
+  }
+  function tokenData(result, previous = {}) {
+    if (!result.access_token) throw Error('MyAnimeList no devolvió una autorización válida.');
+    return { account: previous.account, name: previous.name, access: result.access_token, refresh: result.refresh_token || previous.refresh, expiry: Date.now() + (Number(result.expires_in) || 3600) * 1000 };
+  }
+  function tokenRequest(params) {
+    return request('mal', 'https://myanimelist.net/v1/oauth2/token', { method: 'POST', body: query(params) });
+  }
+  async function authorization() {
+    if (authRunning) throw Error('Ya hay una autorización en curso.');
+    const client = requireSecret('malClient', 'Agrega el ID de cliente de MyAnimeList.');
+    authRunning = true;
+    const verifier = crypto.randomBytes(48).toString('base64url');
+    const stateValue = crypto.randomBytes(32).toString('base64url');
+    let server;
+    let timer;
+    try {
+      const code = await new Promise((resolve, reject) => {
+        server = http.createServer((req, res) => {
+          const url = new URL(req.url, MAL_REDIRECT);
+          if (url.pathname !== '/callback') { res.writeHead(404).end(); return; }
+          if (url.searchParams.get('state') !== stateValue) { res.writeHead(400).end('Solicitud inválida.'); return; }
+          const returned = url.searchParams.get('code');
+          if (!returned) {
+            res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('La autorización no se completó. Puedes volver a Vitrio.');
+            reject(Error('No se completó la autorización de MyAnimeList.'));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Vitrio recibió la autorización. Puedes cerrar esta pestaña.');
+          resolve(returned);
+        });
+        server.once('error', () => reject(Error('No se pudo abrir el puerto local 34191.')));
+        timer = setTimeout(() => reject(Error('Venció el plazo para autorizar MyAnimeList.')), 180000);
+        server.listen(34191, '127.0.0.1', () => {
+          const url = 'https://myanimelist.net/v1/oauth2/authorize?' + query({
+            response_type:'code', client_id: client, code_challenge: verifier, code_challenge_method:'plain',
+            state: stateValue, redirect_uri: MAL_REDIRECT,
+          });
+          Promise.resolve(openLink(url)).catch(reject);
+        });
+      });
+      const tokens = tokenData(await tokenRequest({ client_id: client, code, code_verifier: verifier, grant_type: 'authorization_code', redirect_uri: MAL_REDIRECT }));
+      const user = await request('mal', 'https://api.myanimelist.net/v2/users/@me', { headers: { Authorization: 'Bearer ' + tokens.access } });
+      if (!user.id || !user.name) throw Error('No se pudo identificar la cuenta de MyAnimeList.');
+      secrets.set('malToken', { ...tokens, account: String(user.id), name: user.name });
+      if (store.get('config', 'malSync')?.account !== String(user.id)) {
+        store.remove('config', 'malSync');
+      }
+      return account();
+    } finally {
+      clearTimeout(timer);
+      server?.close();
+      authRunning = false;
+    }
+  }
+  async function access(force = false) {
+    const token = requireSecret('malToken', 'Conecta tu cuenta de MyAnimeList en Configuración.');
+    if (!force && token.expiry > Date.now() + 30000) return token.access;
+    if (!token.refresh) throw Error('Autoriza nuevamente MyAnimeList.');
+    if (!refreshRunning) {
+      refreshRunning = tokenRequest({ client_id: requireSecret('malClient','Falta el cliente de MyAnimeList.'), refresh_token: token.refresh, grant_type: 'refresh_token' })
+        .then((result) => {
+          if (secrets.get('malToken')?.account !== token.account) throw Error('Cambió la cuenta activa.');
+          const refreshed = tokenData(result, token);
+          secrets.set('malToken', refreshed);
+          return refreshed.access;
+        }).finally(() => { refreshRunning = null; });
+    }
+    return refreshRunning;
+  }
+  async function malAuthorized(path, options = {}) {
+    async function run(force) {
+      return request('mal', 'https://api.myanimelist.net/v2/' + path, {
+        ...options, headers: { Authorization: 'Bearer ' + await access(force) },
+      });
+    }
+    try { return await run(false); }
+    catch (error) { if (error.status === 401) return run(true); throw error; }
+  }
+  const statusIn = { watching: 'watching', completed: 'finished', on_hold: 'on_hold', dropped: 'dropped', plan_to_watch: 'pending' };
+  const statusOut = { watching: 'watching', finished: 'completed', on_hold: 'on_hold', dropped: 'dropped', pending: 'plan_to_watch' };
+  function remoteFields(data) {
+    return { status: statusIn[data.status] || 'pending', score: data.score || 0, watched: data.num_episodes_watched || 0 };
+  }
+  const fields = ['status', 'score', 'watched'];
+  function saveProgress(item, previous) {
+    const current = account();
+    if (!current || item.provider !== 'mal' || !fields.some((field) => item[field] !== previous?.[field])) return;
+    const pending = store.get('pending', item.id);
+    const baseline = store.get('config', 'malItem:' + current.id + ':' + item.id);
+    if (pending && pending.account !== current.id) return;
+    store.put('pending', item.id, { id: item.id, account: current.id, base: pending?.base ?? baseline ?? (previous ? remoteFields({ status: statusOut[previous.status], score: previous.score, num_episodes_watched: previous.watched }) : {}) });
+  }
+  function reconcile(item, remote, queued) {
+    return fields.filter((field) => item[field] !== queued.base[field] && remote[field] !== queued.base[field] &&
+      item[field] !== remote[field] && (queued.base[field] !== undefined || field === 'status' || remote[field] !== 0));
+  }
+  async function doSync(force) {
+    const current = account();
+    if (!current) throw Error('Conecta una cuenta de MyAnimeList antes de sincronizar.');
+    const last = store.get('config', 'malSync');
+    if (last?.account === current.id && Date.now() - last.at < (force ? 60000 : 6 * hour)) return { unchanged: true };
+    const remote = new Map();
+    let offset = 0;
+    for (let pageIndex = 0; pageIndex < 250; pageIndex += 1) {
+      const result = await malAuthorized('users/@me/animelist?' + query({ limit: 200, offset, fields: malFields + ',list_status' }));
+      for (const { node, list_status } of collection(result.data)) {
+        if (node?.id && list_status) remote.set('anime:mal:' + node.id, { item: malItem(node), fields: remoteFields(list_status) });
+      }
+      if (!result.paging?.next) break;
+      const next = Number(new URL(result.paging.next).searchParams.get('offset'));
+      if (next <= offset || pageIndex === 249) throw Error('La lista de MyAnimeList supera el límite de sincronización.');
+      offset = next;
+    }
+    const assertAccount = () => { if (account()?.id !== current.id) throw Error('Cambió la cuenta activa.'); };
+    assertAccount();
+    store.transaction(() => {
+      for (const [id, value] of remote) {
+        const queued = store.get('pending', id);
+        const local = store.get('library', id);
+        const changedHere = queued?.account === current.id && local;
+        store.saveItem({ ...value.item, ...(changedHere ? Object.fromEntries(fields.map((field) => [field, local[field]])) : value.fields) });
+        store.put('config', 'malItem:' + current.id + ':' + id, value.fields);
+      }
+    });
+    let pushed = 0;
+    let conflicts = 0;
+    for (const queued of store.all('pending').filter((entry) => entry.account === current.id)) {
+      assertAccount();
+      const item = store.get('library', queued.id);
+      if (!item) continue;
+      const value = remote.get(item.id)?.fields;
+      const conflict = value ? reconcile(item, value, queued) : [];
+      if (conflict.length) {
+        store.put('pending', item.id, { ...queued, conflict, remote: value });
+        conflicts += 1;
+        continue;
+      }
+      const effective = Object.fromEntries(fields.map((field) => [field, !value || item[field] !== queued.base[field] ? item[field] : value[field]]));
+      if (!value || fields.some((field) => effective[field] !== value[field])) {
+        const writes = fieldValues(effective, value);
+        const result = await malAuthorized('anime/' + item.externalId + '/my_list_status', { method:'PATCH', body: query(writes) });
+        Object.assign(effective, remoteFields(result));
+        pushed += 1;
+      }
+      assertAccount();
+      const latest = store.get('library', item.id);
+      const changedDuringSend = fields.some((field) => latest?.[field] !== item[field]);
+      if (changedDuringSend) {
+        store.put('pending', item.id, { id: item.id, account: current.id, base: effective });
+      } else {
+        store.saveItem({ ...item, ...effective });
+        store.remove('pending', item.id);
+      }
+      store.put('config', 'malItem:' + current.id + ':' + item.id, effective);
+    }
+    store.put('config', 'malSync', { account: current.id, at: Date.now(), count: remote.size });
+    return { count: remote.size, pushed, conflicts };
+  }
+  function fieldValues(value, before) {
+    return {
+      status: !before || value.status !== before.status ? statusOut[value.status] : undefined,
+      score: !before || value.score !== before.score ? value.score : undefined,
+      num_watched_episodes: !before || value.watched !== before.watched ? value.watched : undefined,
+    };
+  }
+  function sync(force = false) {
+    if (!syncRunning) syncRunning = doSync(force).finally(() => { syncRunning = null; });
+    return syncRunning;
+  }
+  function resolveConflict(id, choice) {
+    const current = account();
+    const queued = store.get('pending', id);
+    const item = store.get('library', id);
+    if (!queued?.remote || !item || queued.account !== current?.id) throw Error('Conflicto no disponible.');
+    if (!['local','remote'].includes(choice)) throw Error('Selección inválida.');
+    if (choice === 'remote') store.saveItem({ ...item, ...Object.fromEntries(queued.conflict.map((field) => [field, queued.remote[field]])) });
+    store.put('pending', id, { id, account: queued.account, base: { ...queued.base, ...Object.fromEntries(queued.conflict.map((field) => [field, queued.remote[field]])) } });
+    store.remove('config', 'malSync');
+  }
+  return { credentials, account, authorization, search, episodes, prices, sync, saveProgress, resolveConflict,
+    disconnect: () => { secrets.set('malToken', null); store.remove('config','malSync'); },
+    status: () => Object.fromEntries(Object.keys(policy).map((name) => [name, store.get('config','api:' + name) || {}])) };
+}
+
+module.exports = { createApi, MAL_REDIRECT };

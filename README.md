@@ -1,0 +1,47 @@
+# Vitrio
+
+Vitrio es una biblioteca personal gratuita de escritorio para Windows y Linux. Reúne Anime, Cine, Series y Videojuegos en una base SQLite local. Puedes organizar listas, marcar progreso, comparar precios y llevar tu colección a otra computadora.
+
+![Biblioteca de videojuegos con fichas ficticias](docs/imagenes/videojuegos.png)
+![Apartado de anime con fichas ficticias](docs/imagenes/anime.png)
+![Configuración de Vitrio](docs/imagenes/configuracion.png)
+
+## Instalación
+
+Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.1.0).
+
+| Sistema | Archivo | Pasos |
+| --- | --- | --- |
+| Windows x64 | `Vitrio-0.1.0-win-x64.exe` | Ejecuta el instalador para tu usuario y abre Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-0.1.0-linux-x64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.0-linux-x64.deb`. |
+| Otras distribuciones x64 | `Vitrio-0.1.0-linux-x64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.0-linux-x64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+
+Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
+
+## Integraciones
+
+- **Playnite 10, Windows.** Abre `VitrioBridge.pext` con Playnite y acepta instalar el complemento. En Playnite, usa **Extensiones → Exportar biblioteca para Vitrio**. En Vitrio selecciona **Configuración → Importar y vigilar** y abre `%LOCALAPPDATA%\VitrioBridge\playnite-export.json`. El puente escribe nuevamente al terminar una actualización de Playnite. En Linux puedes importar una copia del mismo archivo. La aparición de compras o suscripciones depende de las bibliotecas configuradas en Playnite.
+- **MyAnimeList.** Registra un cliente de tipo nativo si tu cuenta permite el registro. Usa `http://127.0.0.1:34191/callback` como URI de retorno. Agrega el **ID de cliente** en Configuración, pulsa **Conectar**, aprueba en el navegador y después pulsa **Sincronizar**. Si la autorización no está disponible, usa **Importar XML** con el archivo descargado desde [MyAnimeList](https://myanimelist.net/panel.php?go=export).
+- **TMDB.** Obtén tu [token de acceso de lectura](https://www.themoviedb.org/settings/api) y guárdalo en Configuración para buscar cine y series. **OMDb** admite una [clave gratuita](https://www.omdbapi.com/apikey.aspx) para ampliar la búsqueda de cine.
+- **TVmaze** funciona sin clave como segunda fuente de series. **SuperDuperBundle** funciona sin clave para precios de PC. Escribe el nombre y pulsa **Comparar precios**. El listado puede incluir Steam, GOG, Eneba, Kinguin y otras tiendas según cobertura. Confirma moneda, región de activación y total en el proveedor.
+
+Las búsquedas externas se activan bajo demanda y reutilizan datos recientes. Vitrio aplica ritmos de consulta locales y pausas cuando un proveedor limita solicitudes. La colección, credenciales y exportaciones de cada persona quedan en su equipo. Si el sistema ofrece un almacén de credenciales, las claves y tokens se cifran. En otros casos duran la sesión actual.
+
+## Respaldo
+
+**Exportar colección** genera un JSON restaurable desde Configuración o un HTML visual que puedes abrir sin conexión. El HTML puede llevar una lista específica y miniaturas de las portadas añadidas localmente. La exportación excluye las credenciales.
+
+## Desarrollo
+
+```text
+npm ci
+npm test
+npm run build
+npm start
+```
+
+Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de Playnite en `integrations/playnite/`. El empaquetado se ejecuta en cada sistema con `npm run pack:win` o `npm run pack:linux`. Las capturas muestran datos ficticios.
+
+## Historial de versiones
+
+- **0.1.0** · Primera versión. Biblioteca de cuatro apartados, Playnite y MyAnimeList, comparación de precios, listas y respaldo local. Temas, acentos y marcos de favoritos. Instaladores x64 de Windows y Linux.

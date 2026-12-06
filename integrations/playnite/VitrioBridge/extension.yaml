@@ -1,0 +1,6 @@
+Id: VitrioBridge_651cabf6-dbdb-4ddd-bdb4-1c4b5ab8a1da
+Name: Vitrio Bridge
+Author: Vitrio
+Version: 0.1.0
+Module: VitrioBridge.psm1
+Type: Script
