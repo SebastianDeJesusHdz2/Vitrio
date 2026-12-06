@@ -52,15 +52,17 @@ function Write-VitrioLibrary {
         games = $games
     } | ConvertTo-Json -Depth 6 -Compress
     $temp = $destination + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+    $previous = $temp + '.previous'
     try {
         [IO.File]::WriteAllText($temp, $data, (New-Object System.Text.UTF8Encoding($false)))
         if ([IO.File]::Exists($destination)) {
-            [IO.File]::Replace($temp, $destination, $null)
+            [IO.File]::Replace($temp, $destination, $previous)
         } else {
             [IO.File]::Move($temp, $destination)
         }
     } finally {
         if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+        if ([IO.File]::Exists($previous)) { [IO.File]::Delete($previous) }
     }
     return $destination
 }
