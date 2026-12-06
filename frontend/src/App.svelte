@@ -14,7 +14,6 @@
  let page=$state('game'),query=$state(''),filter=$state(''),listId=$state('');
  let shop=$state(''), settingsSection=$state('appearance'), exchange=$state(null);
  let result=$state(null),offerIndex=$state(0),edit=$state(null),season=$state(1),episodes=$state(null);
- let primaryPrices=$state(null), alternatePrices=$state(null), priceSource=$state('primary'), activeOfferLoad=0, comparisonSteamId='';
  let learnedCovers=$state({}), brokenCovers=$state({});
  const requestedCovers=new Set();
  let modal=$state(''),listName=$state(''),exportList=$state(''),covers=$state(false);
@@ -64,7 +63,7 @@
  async function load(){const serial=++loaded;const next=await call('snapshot');if(serial===loaded)db=next;}
  function toast(text,error=false){clearTimeout(timer);note=text;bad=error;timer=setTimeout(()=>note='',5000);}
  async function run(label,action,quiet=false){if(busy)return;busy=label;try{await action();}catch(e){if(!quiet)toast(e.message,true);}finally{busy='';}}
- function clearSearch(){result=null;primaryPrices=null;alternatePrices=null;priceSource='primary';comparisonSteamId='';request++;activeOfferLoad++;}
+ function clearSearch(){result=null;offerIndex=0;request++;}
  function navigate(next){page=next;query='';filter='';shop='';listId='';clearSearch();document.querySelector('main')?.scrollTo(0,0);if(next==='anime'&&db.account&&!db.settings.offline)sync(false);}
  function openSettings(tab='appearance'){settingsSection=tab;navigate('settings');}
  function close(){edit=null;modal='';}
@@ -95,17 +94,13 @@
   if(query.trim().length<2)return;
   const turn=++request, term=query.trim(), type=page;
   if(type==='game'){
-   comparisonSteamId=steamId;
    run('Comparando',async()=>{
     try {
-     let first;
-     let primaryError;
-     try{first=await call('prices',{query:term,steamId});}catch(error){primaryError=error;}
+     const comparison=await call('price-comparison',{query:term,steamId});
      if(turn!==request)return;
-     primaryPrices=first||null;alternatePrices=null;offerIndex=0;priceSource='primary';
-     result={...(first||{data:[]}),provider:'prices'};
-     if(first?.matching){void updateExchange(first.data);return;}
-     try{await showAlternate(term,turn);}catch(error){if(!first)throw primaryError||error;}
+     result={...comparison,provider:'prices'};
+     void updateExchange(comparison.data);
+     void selectOffer(0);
     } finally {await load();}
    });
    return;
@@ -115,37 +110,22 @@
    if(turn===request)result={...response,provider:provider||(type==='anime'?'mal':'tmdb')};
   }finally{await load();}});
  }
- async function showAlternate(term,turn=request){
-  const response=await call('price-alternatives',{query:term,steamId:comparisonSteamId});
-  if(turn!==request)return;
-  alternatePrices={...response,data:response.data.map(game=>({...game,offers:[]}))};
-  if(!alternatePrices.data.length){
-   if(!primaryPrices?.data.length)result={...alternatePrices,provider:'prices'};
-   return;
-  }
-  priceSource='alternate';offerIndex=0;
-  result={...alternatePrices,provider:'prices'};
-  await selectOffer(0);
- }
  async function selectOffer(index){
   offerIndex=index;
-  if(priceSource!=='alternate')return;
-  const game=alternatePrices?.data[index];
-  if(!game)return;
-  const token=++activeOfferLoad;
+  const game=result?.data[index];
+  if(!game?.cheapSharkId||game.cheapSharkStatus==='loading'||game.cheapSharkStatus==='ready')return;
+  const turn=request;
+  game.cheapSharkStatus='loading';
   try{
-   const details=await call('price-offers',game.id);
-   if(token!==activeOfferLoad||priceSource!=='alternate'||!result)return;
-   const data=alternatePrices.data.map((entry,indexInList)=>indexInList===index?{...entry,offers:details.offers}:entry);
-   alternatePrices={...alternatePrices,data,saved:details.saved,stale:details.stale};result={...alternatePrices,provider:'prices'};
-   void updateExchange(data);
-  }catch(error){if(token===activeOfferLoad)toast(error.message,true);}
- }
- function alternateSearch(){
-  if(priceSource==='alternate'){
-   activeOfferLoad++;priceSource='primary';offerIndex=0;result={...(primaryPrices||{data:[]}),provider:'prices'};return;
+   const details=await call('price-offers',game.cheapSharkId);
+   if(turn!==request)return;
+   game.offers=[...game.offers,...details.offers];
+   game.cheapSharkStatus='ready';
+   game.cheapSharkStale=details.stale?details.saved:0;
+   void updateExchange([game]);
+  }catch{
+   if(turn===request)game.cheapSharkStatus='unavailable';
   }
-  run('Buscando en CheapShark',async()=>{await showAlternate(query.trim());if(!alternatePrices?.data.length)toast('CheapShark no encontró otra edición para esa búsqueda.');});
  }
  function importFile(kind,watch=false){run('Importando',async()=>{const r=await call(kind,{watch,auto:watch});if(r===null)return;await load();toast(watch?'Playnite conectado.':r.unchanged?'Archivo ya importado.':kind==='playnite-import'?r.count+' copias leídas.':kind==='mal-xml'?r+' títulos importados.':r.items+' títulos restaurados.');});}
  function disconnectPlaynite(){run('Desconectando Playnite',async()=>{await call('playnite-stop');await load();toast('Playnite desconectado. Tus juegos importados siguen en Vitrio.');});}
@@ -202,20 +182,25 @@
      <section class="panel result"><div class="split"><div><h2>{result.provider==='prices'?'Comparación de precios':'Resultados de '+providers[result.provider]}</h2>{#if result.stale}<small>Resultado guardado · {date(result.saved)}</small>{/if}</div><button class="text" onclick={clearSearch}>Cerrar</button></div>
      {#if result.provider==='prices'}
       <div class="actions price-sources">
-       <button class="small" disabled={!!busy} onclick={alternateSearch}>{priceSource==='alternate'?'Ver SuperDuperBundle':'Buscar también en CheapShark'}</button>
-       <small>Fuente · {priceSource==='alternate'?'CheapShark':'SuperDuperBundle'}</small>
+       {#each result.sources as source}
+        <small>{source.name}{source.status==='unavailable'?' · No disponible':source.status==='cached'?' · Datos guardados':''}</small>
+       {/each}
       </div>
       {#if result.data.length}
        {@const game=result.data[offerIndex]}
        {#if result.data.length>1}<select aria-label="Elegir juego" value={offerIndex} onchange={e=>selectOffer(Number(e.currentTarget.value))}>{#each result.data as record,index}<option value={index}>{record.name}</option>{/each}</select>{/if}
        <div class="split price-head"><h3>{game.name}</h3><select aria-label="Moneda de precios" value={db.settings.currency} onchange={e=>setting({currency:e.currentTarget.value})}>{#each currencies as [code,label]}<option value={code}>{code} · {label}</option>{/each}</select></div>
        <p class="muted">Confirma la región, edición y total en la tienda.{exchange?.data.date?' Conversión de referencia del '+exchange.data.date+'.':''}</p>
+       {#if game.cheapSharkStatus==='loading'}<p role="status">Consultando ofertas de CheapShark…</p>
+       {:else if game.cheapSharkStatus==='unavailable'}<p>CheapShark no pudo cargar las ofertas de esta edición. <button class="text" onclick={()=>selectOffer(offerIndex)}>Reintentar</button></p>
+       {:else if game.cheapSharkStale}<p>Ofertas guardadas de CheapShark · {date(game.cheapSharkStale)}</p>{/if}
        {#each game.offers as offer}
         {@const converted=convertOffer(offer.price,offer.currency,db.settings.currency,exchange?.data.rates)}
         <div class="row"><div><strong>{offer.store_name||offer.store}</strong><small>{offer.drm||'Activación por confirmar'} · {offer.region||'Región por confirmar'}{offer.checked_at?' · '+date(Date.parse(offer.checked_at)):''}</small></div>
-         <div class="price-value"><strong>{converted!==null?'≈ '+money(converted,db.settings.currency):money(offer.price,offer.currency)}</strong>{#if converted!==null}<small>{money(offer.price,offer.currency)} original</small>{/if}{#if offer.url}<button class="text" onclick={()=>external(offer.url)}>Ver oferta ↗</button>{/if}</div></div>
-       {:else}<p>Sin ofertas disponibles para esta edición.</p>{/each}
-       {#if priceSource==='primary'&&game.url}<button class="text" onclick={()=>external(game.url)}>Precios de SuperDuperBundle ↗</button>{/if}
+         <div class="price-value"><strong>{converted!==null?'≈ '+money(converted,db.settings.currency):money(offer.price,offer.currency)}</strong>{#if converted!==null}<small>{money(offer.price,offer.currency)} original</small>{/if}
+          {#if offer.url}<button class="text" onclick={()=>external(offer.url)}>{offer.provider==='SuperDuperBundle'?'Precios de SuperDuperBundle':'Ver oferta en CheapShark'} ↗</button>{:else}<small>{offer.provider}</small>{/if}
+         </div></div>
+       {:else}{#if game.cheapSharkStatus!=='loading'}<p>Sin ofertas disponibles para esta edición.</p>{/if}{/each}
       {:else}<p>Sin coincidencias en el comparador.</p>{/if}
       <div class="actions"><button class="small" onclick={()=>external('https://store.steampowered.com/search/?term='+encodeURIComponent(query))}>Buscar en Steam ↗</button><button class="small" onclick={()=>external('https://www.gog.com/en/games?query='+encodeURIComponent(query))}>Buscar en GOG ↗</button></div>
      {:else}

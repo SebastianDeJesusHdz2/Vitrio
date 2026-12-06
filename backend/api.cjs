@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const http = require('node:http');
 const { stripText } = require('./store.cjs');
-const { createGameSearch, titleScore } = require('./game-search.cjs');
+const { createGameSearch } = require('./game-search.cjs');
 
 const hour = 3600000;
 const day = 24 * hour;
@@ -199,8 +199,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
         name: game.name, url: game.url, currency: game.currency || 'USD', state: game.state, steamId: game.steam_app_id,
         offers: collection(game.offers).map((offer) => ({ ...offer, currency: offer.currency || game.currency || 'USD' })),
       }));
-    }).then((result) => ({...result, matching:result.data.some((game) =>
-      game.offers.length && (params.steam_id || titleScore(game.name,term) >= 2))}));
+    });
   }
   function exchangeRates() {
     return cached('exchange','EUR-USD-MXN',day,async () => {

@@ -11,6 +11,7 @@ const { scheme, entry, serveRenderer } = require('./renderer.cjs');
 const { createPlayniteLink } = require('./playnite-link.cjs');
 const { copyCovers } = require('./covers.cjs');
 const { createCoverLookup } = require('./online-covers.cjs');
+const { searchComparison } = require('./price-comparison.cjs');
 
 const capture = process.argv.includes('--capture') && !app.isPackaged;
 const smoke = process.argv.includes('--check-startup');
@@ -147,14 +148,11 @@ const handlers = {
     if (!item || item.type !== 'series') throw Error('Serie inválida.');
     return api.episodes(item,season);
   },
-  prices: ({query,steamId}) => api.prices(query,steamId),
-  'price-alternatives': ({query,steamId}) => {
-    const title = stripText(query,150);
-    const id = /^\d{1,12}$/.test(steamId || '') ? String(steamId) : '';
-    if (!id && title.length < 2) throw Error('Introduce el nombre del juego.');
-    return api.gameSearch.alternatives(title,id);
+  'price-comparison': (input) => searchComparison(api,input),
+  'price-offers': async (id) => {
+    const details = await api.gameSearch.offers(id);
+    return {...details,offers:details.offers.map((offer) => ({...offer,provider:'CheapShark'}))};
   },
-  'price-offers': (id) => api.gameSearch.offers(id),
   'game-cover': (id) => lookupCover(store.get('library',id)),
   'exchange-rates': () => api.exchangeRates(),
   'open-external': openExternal,
@@ -256,6 +254,19 @@ async function createWindow(uiSession) {
       " } return false; })()"
     );
     if (!ready) throw Error('El instalador no pudo abrir la biblioteca o guardar un favorito.');
+    const mixedPrices = await win.webContents.executeJavaScript(
+      "(async () => {" +
+      " const input = document.querySelector('input[aria-label=\"Buscar por título\"]');" +
+      " if (!input) return false; input.value = 'Juego de prueba';" +
+      " input.dispatchEvent(new Event('input',{bubbles:true}));" +
+      " input.form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));" +
+      " for(let i=0;i<30;i++) {" +
+      "  const text = document.querySelector('.result')?.textContent || '';" +
+      "  if(text.includes('Eneba de prueba') && text.includes('Fanatical de prueba')) return true;" +
+      "  await new Promise(resolve => setTimeout(resolve,100));" +
+      " } return false; })()"
+    );
+    if (!mixedPrices) throw Error('El instalador no pudo mostrar las ofertas de ambas fuentes juntas.');
   }
 }
 
@@ -284,7 +295,18 @@ app.whenReady().then(async () => {
     if (/^[a-f0-9-]{36}$/i.test(id)) localPlayniteId = id;
   }
   if (capture) require('./demo.cjs').seed(store);
-  if (smoke) store.saveItem({ id:'startup-check', type:'game', title:'Juego de prueba' });
+  if (smoke) {
+    store.saveItem({ id:'startup-check', type:'game', title:'Juego de prueba' });
+    store.saveSettings({currency:'USD',offline:true});
+    api.prices = async () => ({data:[{
+      name:'Juego de prueba',steamId:42,url:'https://superduperbundle.com/game/example/',
+      offers:[{store_name:'Eneba de prueba',price:12,currency:'USD'}],
+    }]});
+    api.gameSearch.alternatives = async () => ({data:[{name:'Juego de prueba',steamId:'42',id:'17'}]});
+    api.gameSearch.offers = async () => ({offers:[{
+      store_name:'Fanatical de prueba',price:15,currency:'USD',url:'https://www.cheapshark.com/redirect?dealID=example',
+    }]});
+  }
   for (const [method,handler] of Object.entries(handlers)) {
     ipcMain.handle('vitrio:' + method,async (event,input) => {
       if (event.sender !== win?.webContents || event.senderFrame?.url !== entry) throw Error('Origen de solicitud inválido.');
