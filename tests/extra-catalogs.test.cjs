@@ -7,16 +7,24 @@ const { catalog, fromMalXml } = require('../backend/export.cjs');
 test('Open Library separates a work and edition and preserves reading progress in portable backups', async () => {
   const store = openStore(':memory:');
   const api = createApi(store,new Map(),null,async (url) => {
-    switch (new URL(url).pathname) {
-      case '/search.json': return Response.json({ docs:[{ key:'/works/OL123W', title:'Obra de prueba', author_name:['Autor de prueba'], cover_i:8 }] });
+    const endpoint = new URL(url);
+    switch (endpoint.pathname) {
+      case '/search.json': {
+        const record = { key:'/works/OL123W', title:'Obra de prueba', author_name:['Autor de prueba'], cover_i:8 };
+        if (endpoint.searchParams.get('q') === 'isbn:9780140328721') {
+          record.editions = { docs:[{ key:'/books/OL321M', title:'Edición de prueba' }] };
+        }
+        return Response.json({docs:[record]});
+      }
       case '/works/OL123W/editions.json': return Response.json({ entries:[{ key:'/books/OL321M', title:'Edición de prueba', number_of_pages:246, covers:[-1,9], isbn_13:['9780140328721'] }] });
-      case '/api/books': return Response.json({'ISBN:9780140328721':{ url:'https://openlibrary.org/books/OL321M/test', title:'Edición de prueba', number_of_pages:246 }});
+      case '/books/OL321M.json': return Response.json({ number_of_pages:246 });
       default: throw Error('Unexpected request');
     }
   });
   const { data:[work] } = await api.search('book','Obra de prueba');
   const { data:[edition] } = await api.bookEditions(work.workId);
-  assert.equal((await api.search('book','978-0-14-032872-1')).data[0].externalId,edition.externalId);
+  const [byIsbn] = (await api.search('book','978-0-14-032872-1')).data;
+  assert.deepEqual([byIsbn.externalId,byIsbn.totalPages],[edition.externalId,246]);
   assert.match(edition.poster,/\/9-M\.jpg/);
   const saved = store.saveItem({ ...work,...edition,pagesRead:80,status:'watching' });
   const restored = openStore(':memory:');

@@ -15,14 +15,17 @@ function createExtraCatalogs({ request, cached, secrets }) {
     const isbn = term.replace(/[-\s]/g, '').toUpperCase();
     return cached('openlibrary', 'search:' + term.toLowerCase(), day, async () => {
       if (/^(?:\d{9}[\dX]|\d{13})$/.test(isbn)) {
-        const key = 'ISBN:' + isbn;
-        const result = (await ol('api/books', { bibkeys:key, jscmd:'data', format:'json' }))[key];
-        const id = olId(result?.url?.match(/\/books\/(OL\d+M)(?:\/|$)/)?.[1], 'M');
-        return result?.title && id ? [{
-          type:'book', provider:'openlibrary', externalId:id, title:result.title, authors:names(result.authors),
-          year:year(result.publish_date), isbn, totalPages:result.number_of_pages,
-          publisher:names(result.publishers)[0], poster:result.cover?.medium?.replace(/^http:/,'https:'),
-        }] : [];
+        const result = await ol('search.json', { q:'isbn:' + isbn, limit:2,
+          fields:'key,title,author_name,first_publish_year,cover_i,editions,editions.key,editions.title,editions.publisher,editions.language,editions.cover_i' });
+        const match = array(result.docs).find((work) => olId(work.editions?.docs?.[0]?.key?.split('/').pop(),'M'));
+        if (!match) return [];
+        const edition = match.editions.docs[0];
+        const id = edition.key.split('/').pop();
+        const details = await cached('openlibrary','edition:' + id,day,() => ol('books/' + id + '.json')).catch(() => null);
+        return [{ type:'book', provider:'openlibrary', externalId:id, title:edition.title || match.title,
+          authors:match.author_name, year:year(details?.data.publish_date) || match.first_publish_year, isbn,
+          totalPages:details?.data.number_of_pages, publisher:edition.publisher?.[0], language:edition.language?.[0],
+          poster:olCover(edition.cover_i || match.cover_i) }];
       }
       const result = await ol('search.json', { q:term, limit:20, fields:'key,title,author_name,first_publish_year,cover_i' });
       return array(result.docs).flatMap((record) => {
@@ -80,7 +83,8 @@ function createExtraCatalogs({ request, cached, secrets }) {
       return array(result).filter((game) => Number.isSafeInteger(game?.id) && game.name).map((game) => {
         const companies = array(game.involved_companies);
         return { id:String(game.id), name:game.name, edition:game.version_title, summary:game.summary,
-          date:Number.isFinite(game.first_release_date) ? new Date(game.first_release_date*1000).toISOString().slice(0,10) : '',
+          date:Number.isFinite(game.first_release_date) && Math.abs(game.first_release_date)<8640000000000
+            ? new Date(game.first_release_date*1000).toISOString().slice(0,10) : '',
           poster:/^[a-z0-9_]+$/i.test(game.cover?.image_id) ? 'https://images.igdb.com/igdb/image/upload/t_cover_big/' + game.cover.image_id + '.jpg' : '',
           genres:names(game.genres), platforms:names(game.platforms),
           developers:names(companies.filter((row) => row.developer).map((row) => row.company)),
