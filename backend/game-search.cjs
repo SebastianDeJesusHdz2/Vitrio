@@ -70,7 +70,7 @@ function createGameSearch({ request, cached }) {
         games = (await gameList(title.replace(/\s+\d+(?:\s+HD)?$/i,''),'')).data;
       }
       games = games.map((game) => ({...game, score:titleScore(game.name,title)}))
-        .filter((game) => game.score > 0).sort((a,b) => b.score-a.score).slice(0,6);
+        .filter((game) => game.score > 0).sort((a,b) => b.score-a.score);
     }
     return {data:games, stale:matched.stale, saved:matched.saved};
   }

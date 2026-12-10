@@ -1,6 +1,6 @@
 # Vitrio
 
-Vitrio es una biblioteca personal gratuita de escritorio para Windows y Linux. Reúne Anime, Cine, Series y Videojuegos en una base SQLite local. Puedes organizar listas, marcar progreso, comparar precios y llevar tu colección a otra computadora.
+Vitrio es una biblioteca personal gratuita de escritorio para Windows y Linux. Reúne Videojuegos, Anime, Manga, Cine, Series y Libros en una base SQLite local. Puedes organizar listas, marcar progreso, comparar precios y llevar tu colección a otra computadora.
 
 ![Biblioteca de videojuegos con fichas ficticias](docs/imagenes/videojuegos.png)
 ![Apartado de anime con fichas ficticias](docs/imagenes/anime.png)
@@ -8,13 +8,13 @@ Vitrio es una biblioteca personal gratuita de escritorio para Windows y Linux. R
 
 ## Instalación
 
-Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.1.7).
+Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.2.0).
 
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
-| Windows x64 | `Vitrio-0.1.7-win-x64.exe` | Ejecuta el instalador para tu usuario para leer Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-0.1.7-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.1.7-linux-amd64.deb`. |
-| Otras distribuciones x64 | `Vitrio-0.1.7-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.1.7-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Windows x64 | `Vitrio-0.2.0-win-x64.exe` | Ejecuta el instalador para tu usuario para leer Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-0.2.0-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.2.0-linux-amd64.deb`. |
+| Otras distribuciones x64 | `Vitrio-0.2.0-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.2.0-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
 
@@ -25,9 +25,15 @@ Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca
 - **TMDB.** Obtén tu [token de acceso de lectura](https://www.themoviedb.org/settings/api) y guárdalo en Configuración para buscar cine y series. **OMDb** admite una [clave gratuita](https://www.omdbapi.com/apikey.aspx) para ampliar la búsqueda de cine.
 - **TVmaze** funciona sin clave como segunda fuente de series. **SuperDuperBundle** funciona sin clave para precios de PC. Escribe el nombre y pulsa **Comparar precios**. El listado puede incluir Steam, GOG, Eneba, Kinguin y otras tiendas según cobertura. Elige MXN, USD o EUR en Configuración → Precios o en la comparativa. Las conversiones de Frankfurter son aproximadas, se guardan durante un día y preservan la oferta original. Vitrio reúne las ofertas de SuperDuperBundle y CheapShark al coincidir el identificador de Steam de la edición. Cada oferta indica su fuente y conserva el enlace del proveedor. Sus precios son referencias de EE. UU. También puedes comparar desde la ficha de un juego que ya tienes. Confirma la región de activación y el total en la tienda.
 
+- **Manga.** Usa el mismo cliente de MyAnimeList que Anime. Permite buscar, registrar capítulos y volúmenes, importar XML y sincronizar tu lista de Manga por separado.
+- **Libros.** Busca por título, autor o ISBN en [Open Library](https://openlibrary.org/developers/api) sin clave o crea una ficha manual. Puedes elegir la edición y guardar páginas leídas y listas.
+- **IGDB opcional.** Para completar fichas de juegos, registra una aplicación Confidential en [Twitch](https://dev.twitch.tv/console/apps), guarda tus dos credenciales en Configuración → APIs y elige la edición desde la ficha. Las comparaciones de precios siguen funcionando sin IGDB.
+
+En **Configuración → Apariencia → Pestañas visibles** puedes ocultar secciones sin borrar sus fichas ni excluirlas de los respaldos.
+
 Las búsquedas externas se activan bajo demanda y reutilizan datos recientes. Vitrio aplica ritmos de consulta locales y pausas cuando un proveedor limita solicitudes. La colección, credenciales y exportaciones de cada persona quedan en su equipo. Si el sistema ofrece un almacén de credenciales, las claves y tokens se cifran. En otros casos duran la sesión actual.
 
-En **Series**, elige una temporada e indica el último episodio visto para marcar todos hasta ese número. La ficha muestra el avance de la temporada y el total de la serie.
+En **Series**, elige una temporada y episodio disponibles. **Marcar hasta aquí** completa las temporadas anteriores y marca hasta el episodio elegido, mientras que **Marcar solo este episodio** cambia únicamente ese episodio. Las fichas manuales permiten configurar cuántas temporadas y episodios tienen.
 
 ## Respaldo
 
@@ -46,6 +52,7 @@ Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de
 
 ## Historial de versiones
 
+- **0.2.0** · Manga y Libros, pestañas configurables, nuevos colores, resultados con miniaturas, fichas de juegos con IGDB opcional y progreso de series entre temporadas.
 - **0.1.7** · Seguimiento de episodios por temporada y por serie, actualización inmediata de Cine y altas desde el catálogo de MyAnimeList.
 - **0.1.6** · Admite clientes Web de MyAnimeList y guarda el secreto localmente.
 - **0.1.5** · Reúne las ofertas de SuperDuperBundle y CheapShark por edición y conserva los enlaces de cada fuente.

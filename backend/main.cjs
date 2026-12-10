@@ -25,7 +25,7 @@ const sessionDirectory = smoke || capture
   : path.join(app.getPath('userData'), 'chromium');
 fs.mkdirSync(sessionDirectory, { recursive:true });
 app.setPath('sessionData',sessionDirectory);
-const approvedHosts = new Set(['superduperbundle.com','store.steampowered.com','www.gog.com','myanimelist.net','www.themoviedb.org','developer.themoviedb.org','www.omdbapi.com','www.tvmaze.com','frankfurter.dev','www.cheapshark.com','github.com']);
+const approvedHosts = new Set(['superduperbundle.com','store.steampowered.com','www.gog.com','myanimelist.net','www.themoviedb.org','developer.themoviedb.org','www.omdbapi.com','www.tvmaze.com','frankfurter.dev','www.cheapshark.com','github.com','dev.twitch.tv','www.igdb.com','openlibrary.org']);
 const rendererRoot = path.join(app.getAppPath(), 'dist');
 let win;
 let store;
@@ -73,13 +73,14 @@ function openExternal(value) {
 }
 
 function snapshot() {
+  const pending = store.all('pending').filter((entry) => entry.account === api.account()?.id);
   return {
     items:store.all('library'), lists:store.all('lists'), settings:store.settings(),
     account:api.account(), configured:api.credentials(), redirect:MAL_REDIRECT,
     api:api.status(), playnite:store.get('config','lastPlaynite'), lastSync:store.get('config','malSync'),
     watchedFile:!!playnite.currentFile(), capture, version:app.getVersion(), localPlayniteId,
-    conflicts:store.all('pending').filter((entry) => entry.conflict && entry.account === api.account()?.id),
-    queued:store.all('pending').filter((entry) => entry.account === api.account()?.id).length,
+    conflicts:pending.filter((entry) => entry.conflict),
+    queued:Object.fromEntries(['anime','manga'].map((type) => [type,pending.filter((entry) => entry.id.startsWith(type + ':mal:')).length])),
   };
 }
 async function atomicWrite(filename, value) {
@@ -107,6 +108,11 @@ async function chooseFile(name, extensions, defaultPath) {
   const result = await dialog.showOpenDialog(win,{ defaultPath, properties:['openFile'], filters:[{ name, extensions }] });
   return result.canceled ? null : result.filePaths[0];
 }
+function seriesSource({id, provider, externalId}) {
+  const item = id ? store.get('library',id) : { type:'series', provider, externalId:String(externalId || '') };
+  if (item?.type !== 'series' || !['tmdb','tvmaze'].includes(item.provider) || !/^\d{1,15}$/.test(item.externalId)) throw Error('Serie de catálogo inválida.');
+  return item;
+}
 const handlers = {
   snapshot,
   'favorite-set': ({ id, value }) => {
@@ -131,7 +137,7 @@ const handlers = {
   'list-delete': (id) => store.remove('lists',id),
   'settings-save': (input) => store.saveSettings(input),
   'secret-save': ({ name, value }) => {
-    if (!['tmdb','omdb','malClient','malSecret'].includes(name)) throw Error('Credencial inválida.');
+    if (!['tmdb','omdb','malClient','malSecret','igdbClient','igdbSecret'].includes(name)) throw Error('Credencial inválida.');
     const previous = secrets.get(name);
     const next = stripText(value, 2000);
     if (['malClient','malSecret'].includes(name) && next !== (previous || '')) api.disconnect();
@@ -140,13 +146,16 @@ const handlers = {
   },
   authorize: () => api.authorization(),
   disconnect: () => api.disconnect(),
-  'mal-sync': ({force} = {}) => api.sync(force === true),
+  'mal-sync': ({force,type} = {}) => api.sync(force === true,type),
   'conflict-resolve': ({id,choice}) => api.resolveConflict(id,choice),
   search: ({type, query, provider}) => api.search(type,query,provider),
-  episodes: ({id, season}) => {
+  seasons: (input) => api.seasons(seriesSource(input)),
+  episodes: (input) => api.episodes(seriesSource(input),input.season),
+  'book-editions': (workId) => api.bookEditions(workId),
+  'game-details': (id) => {
     const item = store.get('library',id);
-    if (!item || item.type !== 'series') throw Error('Serie inválida.');
-    return api.episodes(item,season);
+    if (item?.type !== 'game') throw Error('Juego inválido.');
+    return api.gameDetails(item.title);
   },
   'price-comparison': (input) => searchComparison(api,input),
   'price-offers': async (id) => {
@@ -154,6 +163,10 @@ const handlers = {
     return {...details,offers:details.offers.map((offer) => ({...offer,provider:'CheapShark'}))};
   },
   'game-cover': (id) => lookupCover(store.get('library',id)),
+  'price-cover': (steamId) => {
+    if (typeof steamId !== 'string' || !/^\d{1,12}$/.test(steamId)) return null;
+    return lookupCover({ id:'price:steam:' + steamId, type:'game', steamId });
+  },
   'exchange-rates': () => api.exchangeRates(),
   'open-external': openExternal,
   'poster-pick': async () => {
@@ -262,7 +275,7 @@ async function createWindow(uiSession) {
       " input.form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));" +
       " for(let i=0;i<30;i++) {" +
       "  const text = document.querySelector('.result')?.textContent || '';" +
-      "  if(text.includes('Eneba de prueba') && text.includes('Fanatical de prueba')) return true;" +
+      "  if(text.includes('Eneba de prueba') && text.includes('Fanatical de prueba') && document.querySelectorAll('.price-candidates button').length === 2 && document.querySelector('.price-candidates img')?.naturalWidth > 0) return true;" +
       "  await new Promise(resolve => setTimeout(resolve,100));" +
       " } return false; })()"
     );
@@ -283,15 +296,28 @@ async function createWindow(uiSession) {
         throw Error(message);
       }
       const search = (query) => {
-        const input = document.querySelector('input[aria-label="Buscar por título"]');
+        const input = document.querySelector('.search input');
         fill(input, query);
         input.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       };
+
+      document.querySelectorAll('.price-candidates button')[1].click();
+      await until(() => {
+        const text = document.querySelector('.result')?.textContent;
+        return text?.includes('Otra edición')&&!text.includes('Fanatical de prueba');
+      },'Cambiar edición separa las ofertas');
+      openCard('Juego de prueba').click();
+      (await until(()=>button('Buscar en IGDB'),'Busca ficha detallada en IGDB')).click();
+      (await until(()=>button('Elegir edición'),'Resultado de IGDB')).click();
+      await until(()=>document.querySelector('.game-metadata')?.textContent.includes('Estudio de prueba'),'Muestra metadatos de la edición elegida');
+      button('Guardar ficha').click();
+      await until(() => !document.querySelector('.dialog')&&!document.querySelector('.toast')?.textContent.includes('Guardando'),'Guarda la ficha de juego');
 
       button('Cine').click();
       await until(() => document.querySelector('h1')?.textContent === 'Cine', 'Abre Cine');
       button('En curso', document.querySelector('.filters')).click();
       search('Otro nombre');
+      await until(() => document.querySelector('.result .catalog-thumb img')?.naturalWidth > 0, 'Miniatura de Cine');
       (await until(() => button('Agregar', document.querySelector('.result') ?? document), 'Resultado de Cine')).click();
       (await until(() => button('Guardar ficha'), 'Ficha de Cine')).click();
       await until(() => openCard('Película de prueba'), 'La película debe aparecer sin cambiar de sección');
@@ -299,19 +325,25 @@ async function createWindow(uiSession) {
 
       button('Series').click();
       (await until(() => openCard('Serie de prueba'), 'Biblioteca de series')).click();
-      (await until(() => button('Ver episodios'), 'Ficha de serie')).click();
-      (await until(() => document.querySelector('button[aria-label="Marcar hasta el episodio 3"]'), 'Lista de episodios')).click();
-      await until(() => document.querySelectorAll('.episodes small').length === 3, 'Marca vistos los episodios anteriores');
-      const dialog = document.querySelector('.dialog');
-      const season = dialog.querySelector('.actions input');
-      fill(season, '2');
-      await until(() => dialog.textContent.includes('Última temporada vista · T1'), 'Conserva la última temporada vista al cambiar el selector');
-      fill(dialog.querySelectorAll('.actions input')[1], '2', 'change');
-      await until(() => [...dialog.querySelectorAll('output')].map((output) => output.value).join(',') === '2,5', 'Cuenta la temporada y la serie por separado');
+      const dialog = await until(() => document.querySelector('.dialog'),'Ficha de serie');
+      const season = await until(() => dialog.querySelector('select[aria-label="Temporada"]'), 'Temporadas válidas');
+      if ([...season.options].map(({value})=>value).join() !== '1,2') throw Error('Sólo dos temporadas disponibles');
+      fill(season,'2','change');
+      const episode = await until(() => {
+        const select = dialog.querySelector('select[aria-label="Episodio"]');
+        return select?.options.length === 5 && !select.disabled && select;
+      }, 'Episodios válidos');
+      fill(episode,'4','change');
+      (await until(()=>!button('Marcar solo este episodio')?.disabled&&button('Marcar solo este episodio'),'Activa marcado individual')).click();
+      const counts = () => [...dialog.querySelectorAll('output')].map((output) => output.value).join(',');
+      await until(() => counts() === '1,1','Marca solo un episodio');
+      fill(episode,'2','change');
+      button('Marcar hasta aquí').click();
+      await until(() => counts() === '3,7','Completa T1 y T2 hasta E2 y preserva E4');
       button('Guardar ficha').click();
       await until(() => !document.querySelector('.dialog'), 'Guarda la serie');
       openCard('Serie de prueba').click();
-      await until(() => document.querySelector('.dialog .actions input')?.value === '2', 'Vuelve a abrir en la última temporada vista');
+      await until(() => document.querySelector('.dialog select[aria-label="Temporada"]')?.value === '2', 'Vuelve a abrir en la última temporada vista');
       document.querySelector('.dialog button[aria-label="Cerrar"]').click();
       await until(() => !document.querySelector('.toast')?.textContent.includes('Guardando'), 'Termina de guardar Series');
 
@@ -319,13 +351,29 @@ async function createWindow(uiSession) {
       await until(() => button('Buscar en MyAnimeList'), 'Buscador de anime');
       if (button('Agregar título')) throw Error('Anime ofrece crear fichas manuales');
       search('Anime de prueba');
+      await until(() => document.querySelector('.result .catalog-thumb img')?.naturalWidth > 0, 'Miniatura de Anime');
       (await until(() => button('Agregar', document.querySelector('.result') ?? document), 'Resultado de MyAnimeList')).click();
       const watched = await until(() => [...document.querySelectorAll('.dialog label')].find((label) => label.textContent.includes('Episodios vistos'))?.querySelector('input'), 'Editor de progreso de anime');
       fill(watched, '3');
       button('Guardar ficha').click();
       await until(() => button('Editar progreso'), 'Anime guardado desde el catálogo');
+      await until(() => !document.querySelector('.toast')?.textContent.includes('Guardando'), 'Termina de guardar Anime');
+
+      for (const [section,title] of [['Manga','Manga de prueba'],['Libros','Libro de prueba']]) {
+        button(section).click();
+        await until(() => document.querySelector('h1')?.textContent === section,'Abre ' + section);
+        search(title);
+        (await until(() => button('Agregar',document.querySelector('.result') ?? document),'Resultado de ' + section)).click();
+        (await until(() => button('Guardar ficha'),'Ficha de ' + section)).click();
+        await until(() => openCard(title),'Guarda ' + section);
+        await until(() => !document.querySelector('.toast')?.textContent.includes('Guardando'),'Termina de guardar ' + section);
+      }
+      button('Configuración').click();
+      const tabCheckbox = await until(() => [...document.querySelectorAll('.tab-choice')].find((row)=>row.textContent.trim()==='Anime')?.querySelector('input'),'Pestañas visibles');
+      tabCheckbox.click();
+      await until(() => !button('Anime',document.querySelector('nav')),'Oculta Anime de la barra');
       const snapshot = await window.vitrio.call('snapshot');
-      return snapshot.data.items.some((item) => item.provider === 'mal' && item.externalId === '41' && item.watched === 3);
+      return snapshot.data.settings.hiddenTabs.includes('anime') && snapshot.data.items.some((item) => item.provider === 'mal' && item.externalId === '41' && item.watched === 3);
     }})()`);
     if (!libraryFlows) throw Error('El instalador no pudo guardar el anime de catálogo con su progreso.');
   }
@@ -359,19 +407,32 @@ app.whenReady().then(async () => {
   if (smoke) {
     const empty = snapshot();
     if (empty.items.length || empty.account || empty.watchedFile || empty.localPlayniteId || empty.playnite ||
-        ['malClient', 'malSecret', 'tmdb', 'omdb'].some((key) => empty.configured[key])) {
+        ['malClient', 'malSecret', 'tmdb', 'omdb', 'igdbClient', 'igdbSecret'].some((key) => empty.configured[key])) {
       throw Error('La instalación nueva contiene datos de una biblioteca o conexión previa.');
     }
-    store.saveItem({ id:'startup-check', type:'game', title:'Juego de prueba' });
+    const poster = nativeImage.createFromBitmap(Buffer.alloc(40*60*4,255),{width:40,height:60}).toDataURL();
+    store.saveItem({ id:'startup-check', type:'game', title:'Juego de prueba', steamId:'42', poster });
     store.saveItem({ type:'series', provider:'tvmaze', externalId:'1', title:'Serie de prueba' });
     store.saveSettings({currency:'USD',offline:true});
-    api.search = async (type) => ({ data: type === 'anime'
-      ? [{ type:'anime', provider:'mal', externalId:'41', title:'Anime de prueba', total:12 }]
-      : [{ type:'movie', provider:'tmdb', externalId:'42', title:'Película de prueba' }] });
-    api.episodes = async () => ({ data: [1, 2, 3, 4].map((number) => ({ number, title:'Episodio ' + number })) });
+    const sample = {
+      anime:{ type:'anime', provider:'mal', externalId:'41', title:'Anime de prueba', total:12 },
+      movie:{ type:'movie', provider:'tmdb', externalId:'42', title:'Película de prueba' },
+      manga:{ type:'manga', provider:'mal', externalId:'47', title:'Manga de prueba', totalChapters:12 },
+      book:{ type:'book', provider:'openlibrary', externalId:'OL12W', title:'Libro de prueba', authors:['Autor de prueba'] },
+    };
+    api.search = async (type) => ({ data:[{...sample[type],poster}] });
+    const episodes = [1,2,3,4].map((number)=>({number,title:'Episodio '+number}));
+    api.seasons = async () => ({ data:[{number:1,episodes},{number:2,episodes}] });
+    secrets.set('igdbClient','fixture-client');
+    secrets.set('igdbSecret','fixture-secret');
+    api.gameDetails = async () => ({ data:[{ id:'77',name:'Juego de prueba',edition:'Deluxe',date:'2025-02-01',poster,
+      genres:['Aventura'],platforms:['PC'],developers:['Estudio de prueba'],publishers:['Editorial de prueba'] }] });
     api.prices = async () => ({data:[{
       name:'Juego de prueba',steamId:42,url:'https://superduperbundle.com/game/example/',
       offers:[{store_name:'Eneba de prueba',price:12,currency:'USD'}],
+    },{
+      name:'Juego de prueba',steamId:43,url:'https://superduperbundle.com/game/second-edition/',
+      offers:[{store_name:'Otra edición',price:20,currency:'USD'}],
     }]});
     api.gameSearch.alternatives = async () => ({data:[{name:'Juego de prueba',steamId:'42',id:'17'}]});
     api.gameSearch.offers = async () => ({offers:[{

@@ -12,7 +12,7 @@ function compareGames(primary, alternate, title) {
     const steamId = steamKey(game.steamId);
     const id = steamId ? 'steam:' + steamId : 'sdb:' + (game.url || game.name);
     if (!games.has(id)) games.set(id,{
-      id,name:game.name,steamId,cheapSharkId:'',offers:primaryOffers(game),
+      id,name:game.name,year:game.year,steamId,cheapSharkId:'',offers:primaryOffers(game),
     });
   }
   for (const game of alternate) {

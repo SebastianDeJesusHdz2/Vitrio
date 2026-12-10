@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const { stripText } = require('./store.cjs');
 const { createGameSearch } = require('./game-search.cjs');
+const { createExtraCatalogs } = require('./extra-catalogs.cjs');
 
 const hour = 3600000;
 const day = 24 * hour;
@@ -10,12 +11,18 @@ const policy = {
   mal: { gap: 1000, quota: 400 }, tmdb: { gap: 500, quota: 500 }, omdb: { gap: 1000, quota: 200 },
   tvmaze: { gap: 1000, quota: 400 }, prices: { gap: 1000, quota: 400 }, exchange:{gap:1000,quota:3},
   cheapshark:{gap:1250,quota:105},
+  igdb:{gap:1000,quota:80}, openlibrary:{gap:1200,quota:100},
 };
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const collection = (value) => Array.isArray(value) ? value : [];
 const yearOf = (value) => Number(String(value || '').slice(0, 4)) || 0;
 const textOnly = (value) => stripText(String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' '));
 const query = (values) => new URLSearchParams(Object.entries(values).filter(([, value]) => value !== undefined));
+const malKinds = {
+  anime: { fields:{ watched:'num_episodes_watched' }, write:{ watched:'num_watched_episodes' }, active:'watching', pending:'plan_to_watch' },
+  manga: { fields:{ chaptersRead:'num_chapters_read', volumesRead:'num_volumes_read' }, write:{ chaptersRead:'num_chapters_read', volumesRead:'num_volumes_read' }, active:'reading', pending:'plan_to_read' },
+};
+const syncKey = (type) => type === 'manga' ? 'malSync:manga' : 'malSync';
 
 class RequestError extends Error {
   constructor(message, status) { super(message); this.status = status; }
@@ -28,7 +35,8 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
   const providers = new Map();
   let authRunning = false;
   let refreshRunning;
-  let syncRunning;
+  const syncRunning = new Map();
+  const extra = createExtraCatalogs({ request, cached, secrets });
   function state(name) {
     if (!providers.has(name)) providers.set(name, { tail: Promise.resolve(), next: 0 });
     return providers.get(name);
@@ -132,23 +140,25 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     return request('omdb', 'https://www.omdbapi.com/?' + query({ apikey: token, ...params }));
   }
   const tvmaze = (path) => request('tvmaze', 'https://api.tvmaze.com/' + path);
-  function malItem(node) {
-    return { type: 'anime', title: node.title, provider: 'mal', externalId: String(node.id),
-      year: yearOf(node.start_date), total: node.num_episodes, description: node.synopsis,
+  function malItem(node, type) {
+    return { type, title: node.title, provider: 'mal', externalId: String(node.id),
+      year: yearOf(node.start_date), description: node.synopsis,
+      ...(type === 'manga' ? { totalChapters:node.num_chapters, totalVolumes:node.num_volumes } : { total:node.num_episodes }),
       poster: node.main_picture?.large || node.main_picture?.medium };
   }
-  const malFields = 'id,title,main_picture,num_episodes,start_date,synopsis';
+  const malFields = (type) => 'id,title,main_picture,start_date,synopsis,' + (type === 'manga' ? 'num_chapters,num_volumes' : 'num_episodes');
   async function search(type, term, provider) {
     term = stripText(term, 160);
     if (term.length < 2) return { data: [], stale: false };
     const key = type + ':search:' + term.toLocaleLowerCase('es-MX');
-    if (type === 'anime') {
+    if (type === 'book') return extra.books(term);
+    if (type === 'anime' || type === 'manga') {
       return cached('mal', key, day, async () => {
-        const path = 'anime?' + query({ q: term, limit: '20', fields: malFields });
+        const path = type + '?' + query({ q: term, limit: '20', fields: malFields(type) });
         const result = account() ? await malAuthorized(path) : await request('mal', 'https://api.myanimelist.net/v2/' + path, {
           headers: { 'X-MAL-CLIENT-ID': requireSecret('malClient', 'Agrega el ID de cliente de MyAnimeList en Configuración.') },
         });
-        return collection(result.data).filter((entry) => entry?.node?.id && entry.node.title).map(({ node }) => malItem(node));
+        return collection(result.data).filter((entry) => entry?.node?.id && entry.node.title).map(({ node }) => malItem(node,type));
       });
     }
     if (!['movie', 'series'].includes(type)) throw Error('Apartado inválido.');
@@ -191,6 +201,28 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     }
     return { data: [], stale: false };
   }
+  async function seasons(item) {
+    const external = item.externalId;
+    if (!/^\d+$/.test(external)) return { data:[], stale:false };
+    if (item.provider === 'tvmaze') {
+      const result = await cached('tvmaze', 'episodes:' + external, day, () => tvmaze('shows/' + external + '/episodes'));
+      const grouped = new Map();
+      for (const { season, number, name } of result.data) {
+        if (!Number.isInteger(season) || season <= 0 || !Number.isInteger(number) || number <= 0) continue;
+        if (!grouped.has(season)) grouped.set(season,[]);
+        grouped.get(season).push({ number, title:name });
+      }
+      return { ...result, data:[...grouped].sort(([a],[b]) => a-b).map(([number, episodes]) => ({ number, episodes })) };
+    }
+    if (item.provider === 'tmdb') {
+      return cached('tmdb','seasons:' + external,day,async () => {
+        const data = await tmdb('tv/' + external, {});
+        return collection(data.seasons).filter((row) => Number.isInteger(row.season_number) && row.season_number > 0)
+          .map((row) => ({ number:row.season_number, count:row.episode_count })).sort((a,b) => a.number-b.number);
+      });
+    }
+    return { data:[], stale:false };
+  }
   function prices(term, steamId) {
     term = stripText(term, 150);
     if (term.length < 2 && !/^\d+$/.test(steamId ?? '')) throw Error('Introduce el nombre del juego.');
@@ -199,6 +231,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
       const result = await request('prices', 'https://superduperbundle.com/api/v1/lookup/?' + query({ ...params, client: 'vitrio' }));
       return collection(result.results).map((game) => ({
         name: game.name, url: game.url, currency: game.currency || 'USD', state: game.state, steamId: game.steam_app_id,
+        year:yearOf(game.release_date || game.release_year || game.year),
         offers: collection(game.offers).map((offer) => ({ ...offer, currency: offer.currency || game.currency || 'USD' })),
       }));
     });
@@ -219,7 +252,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     });
   }
   function credentials() {
-    return { tmdb: !!secrets.get('tmdb'), omdb: !!secrets.get('omdb'), malClient: !!secrets.get('malClient'), malSecret: !!secrets.get('malSecret'), secure: secrets.persistent };
+    return { ...Object.fromEntries(['tmdb','omdb','malClient','malSecret','igdbClient','igdbSecret'].map((key) => [key, !!secrets.get(key)])), secure:secrets.persistent };
   }
   function account() {
     const token = secrets.get('malToken');
@@ -281,6 +314,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
       if (store.get('config', 'malSync')?.account !== String(user.id)) {
         store.remove('config', 'malSync');
       }
+      if (store.get('config', 'malSync:manga')?.account !== String(user.id)) store.remove('config', 'malSync:manga');
       return account();
     } finally {
       clearTimeout(timer);
@@ -312,36 +346,43 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     try { return await run(false); }
     catch (error) { if (error.status === 401) return run(true); throw error; }
   }
-  const statusIn = { watching: 'watching', completed: 'finished', on_hold: 'on_hold', dropped: 'dropped', plan_to_watch: 'pending' };
-  const statusOut = { watching: 'watching', finished: 'completed', on_hold: 'on_hold', dropped: 'dropped', pending: 'plan_to_watch' };
-  function remoteFields(data) {
-    return { status: statusIn[data.status] || 'pending', score: data.score || 0, watched: data.num_episodes_watched || 0 };
+  const commonStatus = { completed:'finished', on_hold:'on_hold', dropped:'dropped' };
+  function remoteFields(data, kind) {
+    return { status:data.status === kind.active ? 'watching' : commonStatus[data.status] || 'pending', score:data.score || 0,
+      ...Object.fromEntries(Object.entries(kind.fields).map(([key, field]) => [key,data[field] || 0])) };
   }
-  const fields = ['status', 'score', 'watched'];
+  const progressFields = (kind) => ['status','score',...Object.keys(kind.fields)];
   function saveProgress(item, previous) {
     const current = account();
-    if (!current || item.provider !== 'mal' || !fields.some((field) => item[field] !== previous?.[field])) return;
+    const kind = malKinds[item.type];
+    if (!current || item.provider !== 'mal' || !kind) return;
+    const fields = progressFields(kind);
+    if (!fields.some((field) => item[field] !== previous?.[field])) return;
     const pending = store.get('pending', item.id);
     const baseline = store.get('config', 'malItem:' + current.id + ':' + item.id);
     if (pending && pending.account !== current.id) return;
-    store.put('pending', item.id, { id: item.id, account: current.id, base: pending?.base ?? baseline ?? (previous ? remoteFields({ status: statusOut[previous.status], score: previous.score, num_episodes_watched: previous.watched }) : {}) });
+    const base = pending?.base ?? baseline ?? Object.fromEntries(fields.flatMap((field) => previous ? [[field,previous[field]]] : []));
+    store.put('pending', item.id, { id:item.id, account:current.id, base });
   }
-  function reconcile(item, remote, queued) {
+  function reconcile(item, remote, queued, fields) {
     return fields.filter((field) => item[field] !== queued.base[field] && remote[field] !== queued.base[field] &&
       item[field] !== remote[field] && (queued.base[field] !== undefined || field === 'status' || remote[field] !== 0));
   }
-  async function doSync(force) {
+  async function doSync(force, type) {
     const current = account();
     if (!current) throw Error('Conecta una cuenta de MyAnimeList antes de sincronizar.');
-    const last = store.get('config', 'malSync');
-    const hasPending = force && store.all('pending').some((entry) => entry.account === current.id && !entry.conflict);
+    const kind = malKinds[type];
+    const fields = progressFields(kind);
+    const pendingHere = (entry) => entry.account === current.id && entry.id.startsWith(type + ':mal:');
+    const last = store.get('config', syncKey(type));
+    const hasPending = force && store.all('pending').some((entry) => pendingHere(entry) && !entry.conflict);
     if (!hasPending && last?.account === current.id && Date.now() - last.at < (force ? 60000 : 6 * hour)) return { unchanged: true };
     const remote = new Map();
     let offset = 0;
     for (let pageIndex = 0; pageIndex < 250; pageIndex += 1) {
-      const result = await malAuthorized('users/@me/animelist?' + query({ limit: 200, offset, fields: malFields + ',list_status' }));
+      const result = await malAuthorized('users/@me/' + type + 'list?' + query({ limit:200, offset, fields:malFields(type) + ',list_status' }));
       for (const { node, list_status } of collection(result.data)) {
-        if (node?.id && list_status) remote.set('anime:mal:' + node.id, { item: malItem(node), fields: remoteFields(list_status) });
+        if (node?.id && node.title && list_status) remote.set(type + ':mal:' + node.id, { item:malItem(node,type), fields:remoteFields(list_status,kind) });
       }
       if (!result.paging?.next) break;
       const next = Number(new URL(result.paging.next).searchParams.get('offset'));
@@ -361,12 +402,12 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     });
     let pushed = 0;
     let conflicts = 0;
-    for (const queued of store.all('pending').filter((entry) => entry.account === current.id)) {
+    for (const queued of store.all('pending').filter(pendingHere)) {
       assertAccount();
       const item = store.get('library', queued.id);
       if (!item) continue;
       const value = remote.get(item.id)?.fields;
-      const conflict = value ? reconcile(item, value, queued) : [];
+      const conflict = value ? reconcile(item, value, queued, fields) : [];
       if (conflict.length) {
         store.put('pending', item.id, { ...queued, conflict, remote: value });
         conflicts += 1;
@@ -374,9 +415,9 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
       }
       const effective = Object.fromEntries(fields.map((field) => [field, !value || item[field] !== queued.base[field] ? item[field] : value[field]]));
       if (!value || fields.some((field) => effective[field] !== value[field])) {
-        const writes = fieldValues(effective, value);
-        const result = await malAuthorized('anime/' + item.externalId + '/my_list_status', { method:'PATCH', body: query(writes) });
-        Object.assign(effective, remoteFields(result));
+        const writes = fieldValues(effective, value, kind);
+        const result = await malAuthorized(type + '/' + item.externalId + '/my_list_status', { method:'PATCH', body:query(writes) });
+        Object.assign(effective, remoteFields(result,kind));
         pushed += 1;
       }
       assertAccount();
@@ -390,19 +431,19 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
       }
       store.put('config', 'malItem:' + current.id + ':' + item.id, effective);
     }
-    store.put('config', 'malSync', { account: current.id, at: Date.now(), count: remote.size });
+    store.put('config', syncKey(type), { account:current.id, at:Date.now(), count:remote.size });
     return { count: remote.size, pushed, conflicts };
   }
-  function fieldValues(value, before) {
-    return {
-      status: !before || value.status !== before.status ? statusOut[value.status] : undefined,
-      score: !before || value.score !== before.score ? value.score : undefined,
-      num_watched_episodes: !before || value.watched !== before.watched ? value.watched : undefined,
-    };
+  function fieldValues(value, before, kind) {
+    const statuses = { watching:kind.active, pending:kind.pending, finished:'completed', on_hold:'on_hold', dropped:'dropped' };
+    const names = { status:'status', score:'score', ...kind.write };
+    return Object.fromEntries(Object.entries(names).filter(([field]) => !before || value[field] !== before[field])
+      .map(([field, name]) => [name,field === 'status' ? statuses[value.status] : value[field]]));
   }
-  function sync(force = false) {
-    if (!syncRunning) syncRunning = doSync(force).finally(() => { syncRunning = null; });
-    return syncRunning;
+  function sync(force = false, type = 'anime') {
+    if (!Object.hasOwn(malKinds,type)) throw Error('Lista de MyAnimeList inválida.');
+    if (!syncRunning.has(type)) syncRunning.set(type,doSync(force,type).finally(() => syncRunning.delete(type)));
+    return syncRunning.get(type);
   }
   function resolveConflict(id, choice) {
     const current = account();
@@ -412,11 +453,12 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     if (!['local','remote'].includes(choice)) throw Error('Selección inválida.');
     if (choice === 'remote') store.saveItem({ ...item, ...Object.fromEntries(queued.conflict.map((field) => [field, queued.remote[field]])) });
     store.put('pending', id, { id, account: queued.account, base: { ...queued.base, ...Object.fromEntries(queued.conflict.map((field) => [field, queued.remote[field]])) } });
-    store.remove('config', 'malSync');
+    store.remove('config', syncKey(item.type));
   }
-  return { credentials, account, authorization, search, episodes, prices, exchangeRates, sync, saveProgress, resolveConflict,
+  return { credentials, account, authorization, search, seasons, episodes, prices, exchangeRates, sync, saveProgress, resolveConflict,
+    bookEditions:extra.bookEditions, gameDetails:extra.gameDetails,
     gameSearch:createGameSearch({request,cached}),
-    disconnect: () => { secrets.set('malToken', null); store.remove('config','malSync'); },
+    disconnect: () => { secrets.set('malToken', null); store.remove('config','malSync'); store.remove('config','malSync:manga'); },
     status: () => Object.fromEntries(Object.keys(policy).map((name) => [name, store.get('config','api:' + name) || {}])) };
 }
 

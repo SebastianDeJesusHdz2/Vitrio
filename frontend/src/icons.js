@@ -3,6 +3,8 @@ const paths = {
   anime:'<path d="m12 2 2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4L12 2Zm7 15v5m-2.5-2.5h5"/>',
   movie:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M16 4v16M3 9h5m-5 6h5m8-6h5m-5 6h5"/>',
   series:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="m8 3 4 4 4-4m-6 13 5-2.5-5-2.5v5Z"/>',
+  manga:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16M3 12h11m3-3h1m-1 5h1"/>',
+  book:'<path d="M12 6v14M3 4h4a6 6 0 0 1 5 2 6 6 0 0 1 5-2h4v14h-4a6 6 0 0 0-5 2 6 6 0 0 0-5-2H3Z"/>',
   search:'<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
   settings:'<path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/>',
   plus:'<path d="M12 5v14M5 12h14"/>',

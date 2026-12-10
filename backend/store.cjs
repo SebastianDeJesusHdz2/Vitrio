@@ -2,12 +2,14 @@ const { DatabaseSync } = require('node:sqlite');
 const { createHash, randomUUID } = require('node:crypto');
 const { coverName } = require('./covers.cjs');
 
-const types = ['anime', 'movie', 'series', 'game'];
+const types = ['game', 'anime', 'manga', 'movie', 'series', 'book'];
 const statuses = ['pending', 'watching', 'finished', 'on_hold', 'dropped'];
-const defaults = { theme:'dark', accent:'mint', surface:'forest', frame:'glow', region:'MX', currency:'MXN', offline:false };
+const defaults = { theme:'dark', accent:'mint', surface:'forest', frame:'glow', region:'MX', currency:'MXN', offline:false, hiddenTabs:[] };
 const stripText = (value, max = 4000) => String(value ?? '').trim().slice(0, max);
 const key = (value) => stripText(value, 240);
 const unique = (values) => [...new Set(values.map((value) => stripText(value, 120)).filter(Boolean))];
+const number = (value) => Math.min(100000, Math.max(0, Math.floor(Number(value) || 0)));
+const texts = (values) => unique(Array.isArray(values) ? values : []).slice(0, 32);
 const safeUrl = (value) => {
   if (typeof value === 'string' && value.length <= 1100000 && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value)) return value;
   try {
@@ -19,7 +21,7 @@ const safeUrl = (value) => {
 function itemFrom(raw) {
   const title = stripText(raw.title, 300);
   if (!title || !types.includes(raw.type)) throw Error('La ficha tiene un tipo o título inválido.');
-  const provider = ['manual', 'mal', 'tmdb', 'omdb', 'tvmaze', 'playnite'].includes(raw.provider) ? raw.provider : 'manual';
+  const provider = ['manual', 'mal', 'tmdb', 'omdb', 'tvmaze', 'playnite', 'openlibrary'].includes(raw.provider) ? raw.provider : 'manual';
   const externalId = key(raw.externalId);
   if (provider === 'mal' && !/^\d+$/.test(externalId)) throw Error('Identificador de MyAnimeList inválido.');
   const id = provider !== 'manual' && externalId ? [raw.type, provider, externalId].join(':') : key(raw.id) || randomUUID();
@@ -31,10 +33,30 @@ function itemFrom(raw) {
     score: Math.max(0, Math.min(10, Math.floor(Number(raw.score) || 0))),
     watched: Math.max(0, Math.floor(Number(raw.watched) || 0)),
     total: Math.max(0, Math.floor(Number(raw.total) || 0)),
-    episodes: Array.isArray(raw.episodes) ? unique(raw.episodes).slice(0, 10000) : [],
+    episodes: Array.isArray(raw.episodes) ? unique(raw.episodes).slice(0, 100000) : [],
     episodeCounts: Object.fromEntries(Object.entries(progress).filter(([season, count]) => /^\d{1,3}$/.test(season) && Number.isInteger(count) && count >= 0).slice(0, 150)),
     ...(raw.type === 'series' && Number.isInteger(raw.lastWatchedSeason) && raw.lastWatchedSeason >= 1 && raw.lastWatchedSeason <= 150
       ? { lastWatchedSeason: raw.lastWatchedSeason } : {}),
+    ...(raw.type === 'series' ? {
+      episodeOmissions: Array.isArray(raw.episodeOmissions) ? unique(raw.episodeOmissions).slice(0, 100000) : [],
+      manualSeasons: Object.fromEntries(Object.entries(raw.manualSeasons || {}).filter(([season, count]) =>
+        /^[1-9]\d{0,2}$/.test(season) && Number(season) <= 150 && Number.isInteger(count) && count >= 1 && count <= 5000)),
+    } : {}),
+    ...(raw.type === 'manga' ? {
+      chaptersRead:number(raw.chaptersRead), totalChapters:number(raw.totalChapters),
+      volumesRead:number(raw.volumesRead), totalVolumes:number(raw.totalVolumes),
+    } : {}),
+    ...(raw.type === 'book' ? {
+      authors:texts(raw.authors), isbn:stripText(raw.isbn,20), publisher:stripText(raw.publisher,160),
+      language:stripText(raw.language,50), workId:stripText(raw.workId,24),
+      pagesRead:number(raw.pagesRead), totalPages:number(raw.totalPages),
+    } : {}),
+    ...(raw.type === 'game' && raw.gameInfo?.id ? {
+      gameInfo: { id:stripText(raw.gameInfo.id,18), name:stripText(raw.gameInfo.name,300),
+        date:stripText(raw.gameInfo.date,10), edition:stripText(raw.gameInfo.edition,120),
+        summary:stripText(raw.gameInfo.summary), poster:safeUrl(raw.gameInfo.poster), genres:texts(raw.gameInfo.genres),
+        platforms:texts(raw.gameInfo.platforms), developers:texts(raw.gameInfo.developers), publishers:texts(raw.gameInfo.publishers) },
+    } : {}),
     poster: safeUrl(raw.poster),
     description: stripText(raw.description),
     notes: stripText(raw.notes),
@@ -109,13 +131,14 @@ function openStore(path) {
   function saveSettings(input) {
     const current = settings();
     for (const [name, allowed] of Object.entries({
-      theme:['dark','light','system'], accent:['mint','orchid','amber','ocean','rose','slate','coral','lime','teal','ruby'],
-      surface:['forest','graphite','navy'], frame:['glow','line','double','dashed','none'], currency:['MXN','USD','EUR'],
+      theme:['dark','light','system'], accent:['mint','orchid','amber','ocean','rose','slate','coral','lime','teal','ruby','copper','lavender','olive','fuchsia','electric'],
+      surface:['forest','graphite','navy','stone','smoke'], frame:['glow','line','double','dashed','none'], currency:['MXN','USD','EUR'],
     })) {
       if (allowed.includes(input[name])) current[name] = input[name];
     }
     if (/^[A-Z]{2}$/.test(input.region ?? '')) current.region = input.region;
     if (typeof input.offline === 'boolean') current.offline = input.offline;
+    if (Array.isArray(input.hiddenTabs)) current.hiddenTabs = types.filter((type) => input.hiddenTabs.includes(type));
     return put('config', 'settings', current);
   }
   function cacheGet(id) {

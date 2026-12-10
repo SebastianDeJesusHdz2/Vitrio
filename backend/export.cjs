@@ -4,7 +4,7 @@ const { gunzipSync } = require('node:zlib');
 const encode = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]));
-const labels = { anime: 'Anime', movie: 'Cine', series: 'Series', game: 'Videojuegos' };
+const labels = { game:'Videojuegos', anime:'Anime', manga:'Manga', movie:'Cine', series:'Series', book:'Libros' };
 const statuses = { pending: 'Por ver', watching: 'En curso', finished: 'Terminada', on_hold: 'En pausa', dropped: 'Abandonada' };
 
 function catalog(backup, listId = '', withPosters = false) {
@@ -17,7 +17,12 @@ function catalog(backup, listId = '', withPosters = false) {
   const cards = entries.map((item) => {
     const listIds = lists.filter((list) => list.items.includes(item.id)).map((list) => list.id);
     const store = item.copies.filter((copy) => !copy.missing).map((copy) => copy.source).filter(Boolean).join(' · ');
-    const details = [item.year, labels[item.type], item.type === 'game' ? store : statuses[item.status], item.score ? item.score + '/10' : '', item.watched ? item.watched + ' episodios' : ''].filter(Boolean);
+    const reading = item.type === 'manga' || item.type === 'book';
+    const status = reading ? ({ pending:'Por leer', watching:'Leyendo', finished:'Terminado' }[item.status] || statuses[item.status]) : statuses[item.status];
+    const details = [item.year, labels[item.type], item.type === 'game' ? store : status,
+      item.score ? item.score + '/10' : '', item.watched ? item.watched + ' episodios' : '',
+      item.chaptersRead ? item.chaptersRead + ' capítulos' : '', item.volumesRead ? item.volumesRead + ' volúmenes' : '',
+      item.authors?.join(', '), item.pagesRead ? item.pagesRead + ' páginas' : ''].filter(Boolean);
     const picture = withPosters && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(item.poster)
       ? '<img alt="" src="' + item.poster + '">' : '';
     return '<article data-kind="' + item.type + '" data-lists="' + encode(JSON.stringify(listIds)) + '">' + picture +
@@ -41,7 +46,7 @@ function fromMalXml(buffer) {
     return stripText(text.replace(/&(?:amp|lt|gt|quot|apos|#39);/g, (entity) =>
       ({ '&amp;':'&', '&lt;':'<', '&gt;':'>', '&quot;':'"', '&apos;':"'", '&#39;':"'" })[entity]));
   };
-  const values = { 'Watching':'watching', 'Completed':'finished', 'On-Hold':'on_hold', 'Dropped':'dropped', 'Plan to Watch':'pending' };
+  const values = { 'Watching':'watching', 'Reading':'watching', 'Completed':'finished', 'On-Hold':'on_hold', 'Dropped':'dropped' };
   const result = [];
   for (const [, anime] of xml.matchAll(/<anime(?:\s[^>]*)?>([\s\S]*?)<\/anime>/gi)) {
     const id = get(anime, 'series_animedb_id');
@@ -49,7 +54,15 @@ function fromMalXml(buffer) {
     if (!/^\d+$/.test(id) || !title) continue;
     result.push({ type:'anime', provider:'mal', externalId:id, title, total:Number(get(anime,'series_episodes')), watched:Number(get(anime,'my_watched_episodes')), score:Number(get(anime,'my_score')), status:values[get(anime,'my_status')] || 'pending' });
   }
-  if (!result.length) throw Error('El archivo no contiene títulos de anime reconocibles.');
+  for (const [, manga] of xml.matchAll(/<manga(?:\s[^>]*)?>([\s\S]*?)<\/manga>/gi)) {
+    const id = get(manga,'manga_mangadb_id');
+    const title = get(manga,'manga_title');
+    if (!/^\d+$/.test(id) || !title) continue;
+    result.push({ type:'manga', provider:'mal', externalId:id, title, totalChapters:Number(get(manga,'manga_chapters')),
+      totalVolumes:Number(get(manga,'manga_volumes')), chaptersRead:Number(get(manga,'my_read_chapters')),
+      volumesRead:Number(get(manga,'my_read_volumes')), score:Number(get(manga,'my_score')), status:values[get(manga,'my_status')] || 'pending' });
+  }
+  if (!result.length) throw Error('El archivo no contiene títulos de anime o manga reconocibles.');
   return result;
 }
 
