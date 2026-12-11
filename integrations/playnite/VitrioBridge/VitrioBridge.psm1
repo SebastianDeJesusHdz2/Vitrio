@@ -39,7 +39,7 @@ function Get-VitrioCover {
 }
 
 function Write-VitrioLibrary {
-    $folder = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'VitrioBridge'
+    param([string]$Folder = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'VitrioBridge'))
     [IO.Directory]::CreateDirectory($folder) | Out-Null
     $covers = Join-Path $folder 'covers'
     [IO.Directory]::CreateDirectory($covers) | Out-Null
@@ -73,9 +73,9 @@ function Write-VitrioLibrary {
                     }
                 }
             }
-            $cover = Get-VitrioCover -Game $game -Directory $covers -Source $game.CoverImage
+            $cover = VitrioBridge\Get-VitrioCover -Game $game -Directory $covers -Source $game.CoverImage
             if (-not $cover) {
-                $cover = Get-VitrioCover -Game $game -Directory $covers -Source $game.BackgroundImage
+                $cover = VitrioBridge\Get-VitrioCover -Game $game -Directory $covers -Source $game.BackgroundImage
             }
             [ordered]@{
                 id = $game.Id.ToString()
@@ -116,17 +116,25 @@ function Write-VitrioLibrary {
 
 function OnLibraryUpdated {
     param($eventArgs)
-    try { Write-VitrioLibrary | Out-Null }
+    try { VitrioBridge\Write-VitrioLibrary | Out-Null }
     catch { [Playnite.SDK.LogManager]::GetLogger().Error($_.Exception, 'Vitrio export failed') }
 }
 function OnApplicationStarted {
     param($eventArgs)
-    OnLibraryUpdated $eventArgs
+    VitrioBridge\OnLibraryUpdated $eventArgs
+}
+function OnGameInstalled {
+    param($eventArgs)
+    VitrioBridge\OnLibraryUpdated $eventArgs
+}
+function OnGameUninstalled {
+    param($eventArgs)
+    VitrioBridge\OnLibraryUpdated $eventArgs
 }
 function ExportVitrioNow {
     param($actionArgs)
     try {
-        $path = Write-VitrioLibrary
+        $path = VitrioBridge\Write-VitrioLibrary
         $PlayniteApi.Dialogs.ShowMessage("Importa el archivo en Vitrio: $path", 'Exportar para Vitrio')
     } catch {
         $PlayniteApi.Dialogs.ShowMessage($_.Exception.Message, 'Vitrio')
@@ -140,4 +148,4 @@ function GetMainMenuItems {
     $item.MenuSection = '@Vitrio'
     return $item
 }
-Export-ModuleMember -Function OnApplicationStarted, OnLibraryUpdated, GetMainMenuItems, ExportVitrioNow
+Export-ModuleMember -Function OnApplicationStarted, OnLibraryUpdated, OnGameInstalled, OnGameUninstalled, GetMainMenuItems, ExportVitrioNow, Write-VitrioLibrary, Get-VitrioCover

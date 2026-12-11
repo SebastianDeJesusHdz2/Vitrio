@@ -56,3 +56,31 @@ test('Desconectar cancela una lectura pendiente y conserva lo ya importado', asy
     await rm(root, { recursive:true, force:true });
   }
 });
+
+test('Playnite vuelve a leer cuando llega otra exportación durante una importación', async () => {
+  const root = await mkdtemp(path.join(tmpdir(),'vitrio-link-'));
+  const store = openStore(':memory:');
+  let finishFirst;
+  let started;
+  const began = new Promise((resolve) => { started = resolve; });
+  let calls = 0;
+  const link = createPlayniteLink(store,async () => {
+    if (++calls === 1) {
+      started();
+      await new Promise((resolve) => { finishFirst = resolve; });
+    }
+  });
+  try {
+    link.connect(path.join(root,'playnite-export.json'));
+    const importing = link.refresh();
+    await began;
+    assert.equal(link.refresh(),importing);
+    finishFirst();
+    await importing;
+    assert.equal(calls,2);
+  } finally {
+    link.stop();
+    store.db.close();
+    await rm(root,{recursive:true,force:true});
+  }
+});

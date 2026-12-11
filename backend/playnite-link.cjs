@@ -6,6 +6,7 @@ function createPlayniteLink(store, importFile) {
   let timer;
   let generation = 0;
   let pending;
+  let dirty = false;
   const currentFile = () => store.get('config', 'watch')?.file;
 
   function stop() {
@@ -14,16 +15,28 @@ function createPlayniteLink(store, importFile) {
     watcher?.close();
     watcher = undefined;
     pending = undefined;
+    dirty = false;
   }
 
   function refresh() {
     const file = currentFile();
-    if (!file || pending) return pending;
+    if (!file) return;
+    if (pending) {
+      dirty = true;
+      return pending;
+    }
     const current = generation;
-    pending = Promise.resolve().then(() => importFile(file, () => generation === current))
-      .catch(() => { /* Si el archivo deja de estar disponible, conserva la última importación. */ })
+    const isCurrent = () => generation === current;
+    pending = Promise.resolve().then(async () => {
+      while (isCurrent()) {
+        dirty = false;
+        try { await importFile(file,isCurrent); }
+        catch { /* Si el archivo deja de estar disponible, conserva la última importación. */ }
+        if (!dirty) break;
+      }
+    })
       .finally(() => {
-        if (generation === current) pending = undefined;
+        if (isCurrent()) pending = undefined;
       });
     return pending;
   }

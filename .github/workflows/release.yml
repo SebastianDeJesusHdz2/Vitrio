@@ -32,6 +32,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libfuse2t64 rpm fakeroot xvfb xauth
       - run: npm ci
       - run: npm test
+      - if: runner.os == 'Windows'
+        name: Verificar la exportación de Playnite
+        shell: powershell
+        run: ./tests/playnite-bridge.ps1
       - run: npm run pack:${{ matrix.target }}
       - if: runner.os == 'Windows'
         name: Verificar la interfaz del ejecutable empaquetado
