@@ -29,13 +29,22 @@ jobs:
           cache: npm
       - if: runner.os == 'Linux'
         name: Herramientas de empaquetado de Linux
-        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 rpm fakeroot
+        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 rpm fakeroot xvfb xauth
       - run: npm ci
       - run: npm test
       - run: npm run pack:${{ matrix.target }}
       - if: runner.os == 'Windows'
         name: Verificar la interfaz del ejecutable empaquetado
         run: node -e "require('node:child_process').execFileSync('./release/win-unpacked/Vitrio.exe', ['--check-startup'], {stdio:'inherit', timeout:35000})"
+      - if: runner.os == 'Linux'
+        name: Verificar el AppImage y el paquete Debian
+        run: |
+          image="$(realpath release/*.AppImage)"
+          test "$(dpkg-deb -f release/*.deb Architecture)" = amd64
+          work="$(mktemp -d)"
+          cd "$work"
+          "$image" --appimage-extract >/dev/null
+          timeout 45s xvfb-run -a ./squashfs-root/AppRun --no-sandbox --check-startup
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.target }}

@@ -38,7 +38,7 @@ test('El respaldo restaura listas y progreso. El catálogo escapa texto y omite 
   assert.equal(second.restore(db.backup()).items,1);
   assert.equal(second.all('library')[0].episodeCounts[1],3);
   assert.equal(second.settings().accent,'orchid');
-  const html = catalog(second.backup(),'',true);
+  const html = catalog(second.backup(),{posters:new Map([[item.id,item.poster]])});
   assert.match(html,/&lt;script&gt;/);
   assert.match(html,/data:image\/png;base64,AA==/);
   assert.doesNotMatch(html,/privado/);

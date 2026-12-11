@@ -4,12 +4,12 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { openStore, stripText } = require('./store.cjs');
+const { openStore, stripText, categoryScope } = require('./store.cjs');
 const { createApi, MAL_REDIRECT } = require('./api.cjs');
-const { catalog, fromMalXml } = require('./export.cjs');
+const { catalog, catalogSelection, embeddedPoster, fromMalXml } = require('./export.cjs');
 const { scheme, entry, serveRenderer } = require('./renderer.cjs');
 const { createPlayniteLink } = require('./playnite-link.cjs');
-const { copyCovers } = require('./covers.cjs');
+const { copyCovers, coverName } = require('./covers.cjs');
 const { createCoverLookup } = require('./online-covers.cjs');
 const { searchComparison } = require('./price-comparison.cjs');
 
@@ -91,6 +91,39 @@ async function atomicWrite(filename, value) {
 async function readFile(filename) {
   if ((await fsp.stat(filename)).size > 48 * 1024 * 1024) throw Error('El archivo supera el límite de 48 MB.');
   return fsp.readFile(filename);
+}
+function portablePoster(image) {
+  const { width, height } = image.getSize();
+  if (width < 32 || height < 32) return '';
+  const scale = Math.min(1,240/width,360/height);
+  const resized = scale === 1 ? image : image.resize({ width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale)) });
+  return 'data:image/jpeg;base64,' + resized.toJPEG(77).toString('base64');
+}
+async function catalogPosters(entries) {
+  const covers = new Map();
+  let budget = 32 * 1024 * 1024;
+  for (const item of entries) {
+    const local = embeddedPoster(item.poster) ? portablePoster(nativeImage.createFromDataURL(item.poster)) : '';
+    let poster = local;
+    if (!poster && item.type === 'game') {
+      const cached = store.get('config','online-cover:' + item.id)?.file;
+      const filenames = [...item.copies.filter((copy) => !copy.missing).map((copy) => copy.cover),cached];
+      for (const file of new Set(filenames.map(coverName).filter(Boolean))) {
+        const source = path.join(coversRoot,file);
+        const stat = await fsp.lstat(source).catch(() => null);
+        if (!stat?.isFile() || stat.size > 1024*1024) continue;
+        const buffer = await fsp.readFile(source).catch(() => null);
+        if (buffer) poster = portablePoster(nativeImage.createFromBuffer(buffer));
+        if (poster) break;
+      }
+    }
+    if (poster && poster.length <= budget) {
+      budget -= poster.length;
+      covers.set(item.id,poster);
+    }
+    if (budget < 1024) break;
+  }
+  return covers;
 }
 async function importPlaynite(filename, isCurrent = () => true) {
   const text = (await readFile(filename)).toString('utf8').replace(/^\uFEFF/, '');
@@ -215,31 +248,68 @@ const handlers = {
     store.transaction(() => imported.forEach(store.saveItem));
     return imported.length;
   },
-  'backup-import': async () => {
+  'backup-import': async ({category} = {}) => {
+    const scope = categoryScope(category);
     const file = await chooseFile('Respaldo Vitrio',['json']);
     if (!file) return null;
-    return store.restore(JSON.parse((await readFile(file)).toString('utf8').replace(/^\uFEFF/,'')));
+    return store.restore(JSON.parse((await readFile(file)).toString('utf8').replace(/^\uFEFF/,'')),scope);
   },
-  export: async ({format,listId,posters}) => {
+  export: async ({format,category,listId,posters,remote}) => {
     if (!['json','html'].includes(format)) throw Error('Formato inválido.');
-    const save = await dialog.showSaveDialog(win,{ defaultPath:format === 'json' ? 'vitrio-respaldo.json' : 'vitrio-coleccion.html', filters:[{name:format.toUpperCase(),extensions:[format]}] });
+    const scope = categoryScope(category);
+    const filename = format === 'json' ? 'vitrio-respaldo' : 'vitrio-coleccion';
+    const save = await dialog.showSaveDialog(win,{ defaultPath:[filename,scope].filter(Boolean).join('-') + '.' + format, filters:[{name:format.toUpperCase(),extensions:[format]}] });
     if (save.canceled || !save.filePath) return null;
-    const backup = store.backup();
-    await atomicWrite(save.filePath, format === 'json' ? JSON.stringify(backup,null,2) : catalog(backup,listId,posters === true));
+    const backup = store.backup(scope);
+    if (format === 'json') await atomicWrite(save.filePath,JSON.stringify(backup,null,2));
+    else {
+      const {entries} = catalogSelection(backup,listId);
+      const images = posters === true ? await catalogPosters(entries) : new Map();
+      await atomicWrite(save.filePath,catalog(backup,{listId,posters:images,remote:remote === true}));
+    }
     return true;
   },
 };
 
 if (capture) {
   handlers.capture = async (name) => {
-    if (!['videojuegos','configuracion','anime'].includes(name)) throw Error('Vista inválida.');
+    if (!['videojuegos','configuracion','anime','manga','cine','series','libros','exportacion','catalogo'].includes(name)) throw Error('Vista inválida.');
     const directory = path.resolve(__dirname,'../docs/imagenes');
     await fsp.mkdir(directory,{recursive:true});
-    const picture = await win.webContents.capturePage();
+    const picture = name === 'catalogo' ? await captureCatalog() : await win.webContents.capturePage();
     await atomicWrite(path.join(directory,name + '.png'),picture.toPNG());
     return true;
   };
   handlers['capture-exit'] = () => app.quit();
+}
+
+async function captureCatalog() {
+  const backup = store.backup();
+  const atlas = nativeImage.createFromPath(path.resolve(__dirname,'../frontend/src/demo-art.png'));
+  const width = Math.floor(atlas.getSize().width/4);
+  const height = Math.floor(atlas.getSize().height/2);
+  const posters = new Map(backup.library.filter((item)=>item.demo!==null).map((item)=>[item.id,portablePoster(atlas.crop({
+    x:(item.demo%4)*width,y:Math.floor(item.demo/4)*height,width,height,
+  }))]));
+  const file = path.join(sessionDirectory,'vitrio-catalog-demo.html');
+  await atomicWrite(file,catalog(backup,{posters}));
+  const preview = new BrowserWindow({width:1440,height:960,show:false,
+    webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true}});
+  try {
+    await preview.loadFile(file);
+    const verified = await preview.webContents.executeJavaScript(`(async () => {
+      await Promise.all([...document.images].slice(0,12).map(image => image.decode()));
+      const search = document.getElementById('query');
+      search.value = 'estacion boreal';
+      search.dispatchEvent(new Event('input'));
+      const matches = document.getElementById('total').textContent === '1 título';
+      search.value = '';
+      search.dispatchEvent(new Event('input'));
+      return matches;
+    })()`);
+    if (!verified) throw Error('No se pudo filtrar el catálogo HTML de ejemplo.');
+    return await preview.webContents.capturePage();
+  } finally { preview.destroy(); }
 }
 
 async function createWindow(uiSession) {
@@ -312,6 +382,11 @@ async function createWindow(uiSession) {
       await until(()=>document.querySelector('.game-metadata')?.textContent.includes('Estudio de prueba'),'Muestra metadatos de la edición elegida');
       button('Guardar ficha').click();
       await until(() => !document.querySelector('.dialog')&&!document.querySelector('.toast')?.textContent.includes('Guardando'),'Guarda la ficha de juego');
+      const clear = document.querySelector('.search button[aria-label="Limpiar búsqueda"]');
+      if (!clear || clear.type !== 'button') throw Error('Falta el botón para limpiar la búsqueda.');
+      clear.click();
+      const searchInput = document.querySelector('.search input');
+      await until(() => !searchInput.value && document.activeElement === searchInput && !document.querySelector('.result'),'La X limpia el campo y la comparación');
 
       button('Cine').click();
       await until(() => document.querySelector('h1')?.textContent === 'Cine', 'Abre Cine');
@@ -372,6 +447,15 @@ async function createWindow(uiSession) {
       const tabCheckbox = await until(() => [...document.querySelectorAll('.tab-choice')].find((row)=>row.textContent.trim()==='Anime')?.querySelector('input'),'Pestañas visibles');
       tabCheckbox.click();
       await until(() => !button('Anime',document.querySelector('nav')),'Oculta Anime de la barra');
+      button('Exportación y respaldo').click();
+      (await until(() => button('Exportar colección'),'Abre exportación')).click();
+      const scope = await until(() => document.querySelector('[role="dialog"] select'),'Selector de categoría al exportar');
+      fill(scope,'book','change');
+      if (scope.value !== 'book' || !button('Exportar JSON') || !button('Exportar HTML')) throw Error('Falta exportación por categoría.');
+      document.querySelector('.dialog button[aria-label="Cerrar"]').click();
+      (await until(() => button('Restaurar JSON'),'Abre restauración')).click();
+      const restore = await until(() => document.querySelector('[role="dialog"] select'),'Selector de categoría al restaurar');
+      if (![...restore.options].some((option) => option.value === 'series')) throw Error('Falta restauración por categoría.');
       const snapshot = await window.vitrio.call('snapshot');
       return snapshot.data.settings.hiddenTabs.includes('anime') && snapshot.data.items.some((item) => item.provider === 'mal' && item.externalId === '41' && item.watched === 3);
     }})()`);

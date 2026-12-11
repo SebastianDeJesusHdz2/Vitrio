@@ -18,12 +18,21 @@ const demo = [
   ['series','La casa de la niebla',2025,'watching','',0,true],
   ['series','Islas de medianoche',2024,'finished','',1,false],
   ['series','Relojes de arena',2023,'pending','',5,false],
+  ['manga','El taller de las mareas',2025,'watching','',5,false],
+  ['manga','Mapa de las estrellas',2023,'finished','',1,false],
+  ['manga','Otoño en la azotea',2026,'pending','',6,false],
+  ['book','Una luz en el archivo',2024,'watching','',4,false],
+  ['book','El atlas de las islas',2022,'finished','',1,false],
+  ['book','La tinta del bosque',2025,'pending','',2,false],
 ];
 function seed(store) {
   const records = demo.map(([type,title,year,status,source,index,favorite], k) => ({
     id:'demo-' + k, type, title, year, status, favorite, demo:index,
-    score: status === 'finished' ? 9 : 0, watched: type === 'anime' && status === 'watching' ? 4 : 0,
+    score: status === 'finished' ? 9 : 0, watched: type === 'anime' ? ({ finished:12,watching:4 }[status] || 0) : 0,
     total: type === 'anime' ? 12 : 0, copies: source ? [{ id:'demo-' + k, source, platforms:['PC'] }] : [],
+    ...(type === 'book' ? { authors:['Autoría ficticia'], totalPages:240, pagesRead:status === 'watching' ? 84 : status === 'finished' ? 240 : 0 } : {}),
+    ...(type === 'manga' ? { totalChapters:30, totalVolumes:4, chaptersRead:status === 'watching' ? 10 : status === 'finished' ? 30 : 0 } : {}),
+    ...(type === 'series' ? { lastWatchedSeason:status === 'pending' ? 0 : 1, episodeCounts:{1:status === 'watching' ? 5 : status === 'finished' ? 8 : 0} } : {}),
     description: 'Ficha de ejemplo para explorar Vitrio.',
   }));
   store.transaction(() => {

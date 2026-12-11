@@ -2,19 +2,33 @@
 
 Vitrio es una biblioteca personal gratuita de escritorio para Windows y Linux. Reúne Videojuegos, Anime, Manga, Cine, Series y Libros en una base SQLite local. Puedes organizar listas, marcar progreso, comparar precios y llevar tu colección a otra computadora.
 
-![Biblioteca de videojuegos con fichas ficticias](docs/imagenes/videojuegos.png)
-![Apartado de anime con fichas ficticias](docs/imagenes/anime.png)
-![Configuración de Vitrio](docs/imagenes/configuracion.png)
+Las capturas de Vitrio 0.2.3 usan una biblioteca ficticia.
+
+![Biblioteca de videojuegos de Vitrio](docs/imagenes/videojuegos.png)
+![Catálogo HTML de ejemplo con portadas](docs/imagenes/catalogo.png)
+
+<details>
+<summary>Ver Anime, Manga, Cine, Series, Libros y Configuración</summary>
+
+![Anime](docs/imagenes/anime.png)
+![Manga](docs/imagenes/manga.png)
+![Cine](docs/imagenes/cine.png)
+![Series](docs/imagenes/series.png)
+![Libros](docs/imagenes/libros.png)
+![Configuración](docs/imagenes/configuracion.png)
+![Exportación y respaldo por categoría](docs/imagenes/exportacion.png)
+
+</details>
 
 ## Instalación
 
-Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.2.1).
+Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.2.3).
 
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
-| Windows x64 | `Vitrio-0.2.1-win-x64.exe` | Ejecuta el instalador para tu usuario para leer Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-0.2.1-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.2.1-linux-amd64.deb`. |
-| Otras distribuciones x64 | `Vitrio-0.2.1-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.2.1-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Windows x64 | `Vitrio-0.2.3-win-x64.exe` | Ejecuta el instalador para tu usuario para abrir Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-0.2.3-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.2.3-linux-amd64.deb`. |
+| Otras distribuciones compatibles x64 | `Vitrio-0.2.3-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.2.3-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
 
@@ -37,7 +51,7 @@ En **Series**, elige una temporada y episodio disponibles. **Marcar hasta aquí*
 
 ## Respaldo
 
-**Exportar colección** genera un JSON restaurable desde Configuración o un HTML visual que puedes abrir sin conexión. El HTML puede llevar una lista específica y miniaturas de las portadas añadidas localmente. La exportación excluye las credenciales.
+**Exportar colección** genera un JSON restaurable desde Configuración o un HTML visual que puedes abrir sin conexión. Ambos formatos permiten exportar toda la biblioteca o una categoría. Al restaurar puedes aplicar solo una categoría de un respaldo completo o abrir un respaldo parcial. El HTML incluye fichas con información de la colección, buscador, filtros y portadas locales incrustadas si están disponibles. También puedes habilitar portadas en línea, que necesitan internet al abrirlo. La exportación excluye las credenciales.
 
 ## Desarrollo
 
@@ -52,6 +66,7 @@ Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de
 
 ## Historial de versiones
 
+- **0.2.3** · Botón para limpiar búsquedas, respaldo y restauración por categoría, catálogo HTML con portadas opcionales y capturas actualizadas.
 - **0.2.1** · Usa la búsqueda de ediciones de Open Library para resolver ISBN.
 - **0.2.0** · Manga y Libros, pestañas configurables, nuevos colores, resultados con miniaturas, fichas de juegos con IGDB opcional y progreso de series entre temporadas.
 - **0.1.7** · Seguimiento de episodios por temporada y por serie, actualización inmediata de Cine y altas desde el catálogo de MyAnimeList.

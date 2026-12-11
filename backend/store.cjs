@@ -3,6 +3,13 @@ const { createHash, randomUUID } = require('node:crypto');
 const { coverName } = require('./covers.cjs');
 
 const types = ['game', 'anime', 'manga', 'movie', 'series', 'book'];
+function categoryScope(category = '') {
+  if (category !== '' && !types.includes(category)) throw Error('Categoría inválida.');
+  return category;
+}
+function scopedLists(lists, ids) {
+  return lists.map((list) => ({ ...list, items:list.items.filter((id) => ids.has(id)) })).filter((list) => list.items.length);
+}
 const statuses = ['pending', 'watching', 'finished', 'on_hold', 'dropped'];
 const defaults = { theme:'dark', accent:'mint', surface:'forest', frame:'glow', region:'MX', currency:'MXN', offline:false, hiddenTabs:[] };
 const stripText = (value, max = 4000) => String(value ?? '').trim().slice(0, max);
@@ -205,23 +212,44 @@ function openStore(path) {
       return info;
     });
   }
-  function backup() {
-    return { schema: 1, createdAt: new Date().toISOString(), library: all('library'), lists: all('lists'), settings: settings(),
-      pending: all('pending').filter((entry) => entry.account) };
+  function backup(category = '') {
+    const scope = categoryScope(category);
+    const library = all('library').filter((item) => !scope || item.type === scope);
+    const ids = new Set(library.map((item) => item.id));
+    return { schema:scope ? 2 : 1, createdAt:new Date().toISOString(),
+      ...(scope ? { category:scope } : { settings:settings() }),
+      library, lists:scope ? scopedLists(all('lists'),ids) : all('lists'),
+      pending:all('pending').filter((entry) => entry.account && ids.has(entry.id)) };
   }
-  function restore(value) {
-    if (value.schema !== 1 || !Array.isArray(value.library) || !Array.isArray(value.lists) || value.library.length > 100000 || value.lists.length > 5000) {
+  function restore(value, category = '') {
+    if (![1,2].includes(value?.schema) || !Array.isArray(value.library) || !Array.isArray(value.lists) || value.library.length > 100000 || value.lists.length > 5000) {
       throw Error('Formato de respaldo incompatible.');
     }
-    const items = value.library.map((item) => itemFrom({ ...item, progress: item.episodeCounts }));
-    const lists = value.lists.map(listFrom);
+    const storedCategory = categoryScope(value.category);
+    if (value.schema === 2 && !storedCategory) throw Error('Falta la categoría del respaldo parcial.');
+    const requested = categoryScope(category);
+    if (storedCategory && requested && storedCategory !== requested) throw Error('El respaldo corresponde a otra categoría.');
+    const scope = storedCategory || requested;
+    const items = value.library.filter((item) => !scope || item?.type === scope)
+      .map((item) => itemFrom({ ...item, progress:item?.episodeCounts }));
+    const ids = new Set(items.map((item) => item.id));
+    const parsedLists = value.lists.map(listFrom);
+    const lists = scope ? scopedLists(parsedLists,ids) : parsedLists;
+    const malIds = new Set(items.filter((item) => item.provider === 'mal').map((item) => item.id));
     return transaction(() => {
-      items.forEach((item) => saveItem(item,false));
-      lists.forEach(saveList);
-      if (value.settings && typeof value.settings === 'object') saveSettings(value.settings);
+      for (const item of items) {
+        const existing = scope && get('library',item.id);
+        if (existing && existing.type !== scope) throw Error('Una ficha del respaldo usa un identificador de otra categoría.');
+        saveItem(item,false);
+      }
+      for (const list of lists) {
+        const existing = scope && get('lists',list.id);
+        saveList(existing ? { ...existing, items:[...existing.items,...list.items] } : list);
+      }
+      if (!scope && value.settings && typeof value.settings === 'object') saveSettings(value.settings);
       if (Array.isArray(value.pending)) {
         for (const change of value.pending.slice(0, 5000)) {
-          if (change?.account && items.some((item) => item.id === change.id && item.provider === 'mal')) {
+          if (change?.account && malIds.has(change.id)) {
             put('pending', key(change.id), { id: key(change.id), account: key(change.account), base: change.base || {} });
           }
         }
@@ -232,4 +260,4 @@ function openStore(path) {
   return { db, get, all, put, remove, transaction, saveItem, saveList, settings, saveSettings, cacheGet, cacheSave, playniteImport, backup, restore };
 }
 
-module.exports = { openStore, itemFrom, stripText };
+module.exports = { openStore, itemFrom, stripText, categoryScope };

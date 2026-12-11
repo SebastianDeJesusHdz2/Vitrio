@@ -17,6 +17,7 @@
  const currencies=[['MXN','Peso mexicano'],['USD','Dólar estadounidense'],['EUR','Euro']];
  let db=$state({items:[],lists:[],settings:{theme:'dark',accent:'mint',frame:'glow',currency:'MXN'},configured:{},conflicts:[],api:{}});
  let page=$state('game'),query=$state(''),filter=$state(''),listId=$state('');
+ let searchInput=$state(null);
  let shop=$state(''), settingsSection=$state('appearance'), exchange=$state(null);
  let result=$state(null),offerIndex=$state(0),edit=$state(null),season=$state(1);
  let seasonOptions=$state([]), seasonEpisodes=$state({}), episodeChoice=$state(0), seriesError=$state(''), seriesLoading=$state(false);
@@ -26,7 +27,12 @@
  const progress=$derived(seriesProgress(edit));
  let learnedCovers=$state({}), brokenCovers=$state({}), priceCovers=$state({});
  const requestedCovers=new Set();
- let modal=$state(''),listName=$state(''),exportList=$state(''),covers=$state(false);
+ let modal=$state(''),listName=$state(''),exportList=$state(''),collectionCategory=$state(''),covers=$state(true),onlineCovers=$state(false);
+ const exportLists=$derived.by(()=>{
+  if(!collectionCategory)return db.lists;
+  const ids=new Set(db.items.filter(item=>item.type===collectionCategory).map(item=>item.id));
+  return db.lists.filter(list=>list.items.some(id=>ids.has(id)));
+ });
  let busy=$state(''),note=$state(''),bad=$state(false),secret=$state({});
  let timer, request=0, loaded=0;
  const section=$derived(nav.find(([id])=>id===page));
@@ -93,6 +99,7 @@
  function toast(text,error=false){clearTimeout(timer);note=text;bad=error;timer=setTimeout(()=>note='',5000);}
  async function run(label,action,quiet=false){if(busy)return;busy=label;try{await action();}catch(e){if(!quiet)toast(e.message,true);}finally{busy='';}}
  function clearSearch(){result=null;offerIndex=0;request++;}
+ function resetQuery(){query='';clearSearch();searchInput?.focus();}
  function navigate(next){page=next;query='';filter='';shop='';listId='';clearSearch();document.querySelector('main')?.scrollTo(0,0);if(next==='anime'&&db.account&&!db.settings.offline)sync(false,false,'anime');}
  function openSettings(tab='appearance'){settingsSection=tab;navigate('settings');}
  function close(){edit=null;modal='';}
@@ -102,8 +109,11 @@
    const sample=new Image();
    sample.src=art;
    await sample.decode();
-   for(const [view,name] of [['anime','anime'],['settings','configuracion'],['game','videojuegos']]){
-    navigate(view);await tick();await new Promise(r=>setTimeout(r,850));await call('capture',name);
+   for(const [view,name] of [['game','videojuegos'],['anime','anime'],['manga','manga'],['movie','cine'],['series','series'],['book','libros'],['settings','configuracion'],['settings','exportacion'],['settings','catalogo']]){
+    navigate(view);
+    if(name==='exportacion'){settingsSection='collection';openExport();}
+    await tick();await new Promise(r=>setTimeout(r,300));await call('capture',name);
+    close();
    }
    await call('capture-exit');
   }).catch(e=>{console.error(e);toast(e.message,true);});
@@ -175,7 +185,14 @@
  }
  function importFile(kind,watch=false){run('Importando',async()=>{const r=await call(kind,{watch,auto:watch});if(r===null)return;await load();toast(watch?'Playnite conectado.':r.unchanged?'Archivo ya importado.':kind==='playnite-import'?r.count+' copias leídas.':kind==='mal-xml'?r+' títulos importados.':r.items+' títulos restaurados.');});}
  function disconnectPlaynite(){run('Desconectando Playnite',async()=>{await call('playnite-stop');await load();toast('Playnite desconectado. Tus juegos importados siguen en Vitrio.');});}
- function exportFile(format){run('Exportando',async()=>{if(await call('export',{format,listId:exportList,posters:covers})){close();toast('Colección guardada');}});}
+ function exportFile(format){run('Exportando',async()=>{
+  if(await call('export',{format,category:collectionCategory,listId:exportList,posters:covers,remote:onlineCovers})){close();toast('Colección guardada');}
+ });}
+ function restoreBackup(){run('Restaurando',async()=>{
+  const restored=await call('backup-import',{category:collectionCategory});
+  if(restored===null)return;
+  close();await load();toast(restored.items+' títulos restaurados');
+ });}
  function external(url){call('open-external',url).catch(e=>toast(e.message,true));}
  function credential(key,forget=false){run('Guardando credencial',async()=>{await call('secret-save',{name:key,value:forget?'':secret[key]});secret[key]='';await load();toast('Credenciales actualizadas');});}
  function connect(){run('Esperando autorización',async()=>{await call('authorize');await load();toast('Cuenta conectada. Ya puedes sincronizar.');});}
@@ -183,7 +200,7 @@
  function listToggle(list){const id=edit.id;run('Guardando lista',async()=>{await call('list-save',{...list,items:list.items.includes(id)?list.items.filter(x=>x!==id):[...list.items,id]});await load();});}
  function editList(){listName=db.lists.find(l=>l.id===listId)?.name||'';modal=listId?'rename':'list';}
  function listSave(remove=false){run('Guardando lista',async()=>{const old=db.lists.find(l=>l.id===listId);if(remove){await call('list-delete',old.id);listId='';}else{const next=await call('list-save',{...(modal==='rename'?old:{}),name:listName});listId=next.id;}close();await load();});}
- function openExport(){exportList='';modal='export';}
+ function openExport(){collectionCategory='';exportList='';modal='export';}
  const savedCatalogItem=item=>db.items.find(x=>x.provider===item.provider&&x.externalId===item.externalId&&x.type===item.type);
  const seriesRef=ficha=>({id:ficha.id,provider:ficha.provider,externalId:ficha.externalId});
  const catalogSeries=ficha=>['tmdb','tvmaze'].includes(ficha?.provider);
@@ -277,7 +294,9 @@
       {#if malType(page)}<button class="secondary" onclick={()=>db.account?sync(true):openSettings('libraries')}>{db.account?'Sincronizar':'MyAnimeList'}</button>{/if}
      </div>
     </section>
-    <form class="search" onsubmit={e=>{e.preventDefault();remote();}}><label><span class="icon">{@html svg('search')}</span><input aria-label={page==='book'?'Buscar por título, autor o ISBN':'Buscar por título'} placeholder={page==='game'?'Buscar un juego en tu biblioteca…':page==='book'?'Buscar por título, autor o ISBN…':'Buscar por título…'} bind:value={query} oninput={clearSearch}></label>
+    <form class="search" onsubmit={e=>{e.preventDefault();remote();}}><div class="search-field"><span class="icon">{@html svg('search')}</span><input aria-label={page==='book'?'Buscar por título, autor o ISBN':'Buscar por título'} placeholder={page==='game'?'Buscar un juego en tu biblioteca…':page==='book'?'Buscar por título, autor o ISBN…':'Buscar por título…'} bind:this={searchInput} bind:value={query} oninput={clearSearch}>
+     {#if query.length}<button class="search-clear" type="button" aria-label="Limpiar búsqueda" title="Limpiar búsqueda" onclick={resetQuery}>×</button>{/if}
+    </div>
      <button class="secondary" type="submit" disabled={query.trim().length<2||!!busy}><span class="icon">{@html svg(page==='game'?'tag':'search')}</span>{page==='game'?'Comparar precios':malType(page)?'Buscar en MyAnimeList':page==='book'?'Buscar en Open Library':'Buscar en catálogo'}</button></form>
     {#if malType(page)&&!db.configured.malClient}<p class="muted">Para buscar en MyAnimeList, guarda tu Client ID en <button class="text" onclick={()=>openSettings('apis')}>Configuración → APIs</button>.</p>{/if}
     <div class="filters">
@@ -440,7 +459,7 @@
    {:else}
     <section class="panel">
      <div class="panel-head"><span class="tile">{@html svg('export')}</span><div><h2>Exportación y respaldo</h2><p>Guarda tu colección en JSON o consúltala en HTML.</p></div></div>
-     <div class="actions"><button class="primary" onclick={openExport}>Exportar colección</button><button class="secondary" onclick={()=>importFile('backup-import')}>Restaurar JSON</button></div>
+     <div class="actions"><button class="primary" onclick={openExport}>Exportar colección</button><button class="secondary" onclick={()=>{collectionCategory='';modal='restore';}}>Restaurar JSON</button></div>
     </section>
    {/if}
   </div>
@@ -450,8 +469,8 @@
 {#snippet dialogs()}
  {#if edit||modal}
   <div class="overlay" role="presentation">
-   <div class="dialog" role="dialog" aria-modal="true" aria-label={edit?'Ficha':modal==='export'?'Exportar colección':'Vitrio'}>
-    <div class="split"><h2>{edit?(edit.id?'Editar ficha':'Agregar a mi biblioteca'):modal==='export'?'Exportar colección':modal==='credits'?'Fuentes y atribuciones':modal==='rename'?'Editar lista':'Nueva lista'}</h2><button class="close" aria-label="Cerrar" onclick={close}>×</button></div>
+   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-heading">
+    <div class="split"><h2 id="dialog-heading">{edit?(edit.id?'Editar ficha':'Agregar a mi biblioteca'):modal==='export'?'Exportar colección':modal==='restore'?'Restaurar respaldo':modal==='credits'?'Fuentes y atribuciones':modal==='rename'?'Editar lista':'Nueva lista'}</h2><button class="close" aria-label="Cerrar" onclick={close}>×</button></div>
     {#if edit}
      <form onsubmit={e=>{e.preventDefault();save();}}>
       <label>Título<input required maxlength="300" bind:value={edit.title} readonly={edit.provider==='playnite'}></label>
@@ -556,10 +575,19 @@
       <div class="dialog-actions">{#if edit.id}<button class="text danger" type="button" onclick={remove}>Quitar ficha</button>{/if}<button class="primary" type="submit" disabled={!edit.title.trim()||!!busy}>Guardar ficha</button></div>
      </form>
     {:else if modal==='export'}
-     <p>El respaldo JSON incluye tu biblioteca completa. El catálogo HTML se abre en el navegador, incluso sin internet.</p>
-     <label>Contenido del HTML<select bind:value={exportList}><option value="">Toda la colección</option>{#each db.lists as list}<option value={list.id}>{list.name}</option>{/each}</select></label>
-     <label class="check"><input type="checkbox" bind:checked={covers}>Incluir portadas añadidas desde este equipo</label>
-     <div class="dialog-actions"><button class="secondary" onclick={()=>exportFile('json')}>Exportar JSON</button><button class="primary" onclick={()=>exportFile('html')}>Exportar HTML</button></div>
+     <p>Elige qué quieres llevar a un respaldo JSON o mostrar en un catálogo HTML.</p>
+     <label>Categoría<select bind:value={collectionCategory} onchange={()=>exportList=''}><option value="">Todas las categorías</option>{#each nav as [id,label]}<option value={id}>{label}</option>{/each}</select></label>
+     <fieldset><legend>Catálogo HTML</legend>
+      {#if exportLists.length}<label>Lista<select bind:value={exportList}><option value="">Todas las listas</option>{#each exportLists as list}<option value={list.id}>{list.name}</option>{/each}</select></label>{/if}
+      <label class="check"><input type="checkbox" bind:checked={covers}>Incluir portadas guardadas en este equipo</label>
+      <label class="check"><input type="checkbox" bind:checked={onlineCovers}>Mostrar portadas en línea cuando falte una local</label>
+      {#if onlineCovers}<p class="muted">Las portadas en línea necesitan internet al abrir el catálogo.</p>{/if}
+     </fieldset>
+     <div class="dialog-actions"><button class="secondary" disabled={!!busy} onclick={()=>exportFile('json')}>Exportar JSON</button><button class="primary" disabled={!!busy} onclick={()=>exportFile('html')}>Exportar HTML</button></div>
+    {:else if modal==='restore'}
+     <p>El respaldo se combina con tu biblioteca actual. Al elegir una categoría, solo se restauran sus fichas y sus listas.</p>
+     <label>Categoría a restaurar<select bind:value={collectionCategory}><option value="">Lo que incluya el archivo</option>{#each nav as [id,label]}<option value={id}>{label}</option>{/each}</select></label>
+     <div class="dialog-actions"><button class="primary" disabled={!!busy} onclick={restoreBackup}>Elegir archivo JSON</button></div>
     {:else if modal==='credits'}
      <p>Vitrio usa la API de TMDB. TMDB no respalda ni certifica esta aplicación.</p>
      {#each [['TMDB','https://www.themoviedb.org'],['MyAnimeList','https://myanimelist.net'],['TVmaze · CC BY-SA','https://www.tvmaze.com/api'],['OMDb · CC BY-NC','https://www.omdbapi.com'],['SuperDuperBundle','https://superduperbundle.com/tools/api/'],['IGDB','https://www.igdb.com'],['Open Library','https://openlibrary.org']] as [label,url]}<button class="text" onclick={()=>external(url)}>{label} ↗</button>{/each}

@@ -30,7 +30,7 @@ test('Open Library separates a work and edition and preserves reading progress i
   const restored = openStore(':memory:');
   restored.restore(store.backup());
   assert.deepEqual(restored.get('library',saved.id),saved);
-  assert.match(catalog(restored.backup()),/80 páginas/);
+  assert.match(catalog(restored.backup()),/80 \/ 246 páginas/);
 });
 
 test('IGDB exchanges private credentials and returns selectable editions without modifying Playnite ownership', async () => {
