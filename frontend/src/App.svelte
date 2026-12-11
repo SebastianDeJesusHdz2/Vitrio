@@ -88,7 +88,6 @@
   return {destroy:()=>observer.disconnect()};
  }
  const displayPoster=image=>image&&!brokenCovers[image]&&(!db.settings.offline||image.startsWith('data:')||image.startsWith('vitrio:'))?image:'';
- const launchable=copy=>db.localPlayniteId&&copy.id.startsWith(db.localPlayniteId+'/')&&copy.installed&&!copy.missing;
  async function call(name,input){
   if(!window.vitrio) throw Error('Abre Vitrio desde la aplicación de escritorio.');
   const response=await window.vitrio.call(name,input);
@@ -126,7 +125,30 @@
   season=seriesProgress(edit).lastSeason||1;
   seasonOptions=[];seasonEpisodes={};seriesError='';seriesLoading=false;episodeChoice=0;configuringSeasons=false;
   bookEditions=null;gameMatches=null;
+  launchState=null;
+  if(edit.type==='game'&&edit.id)void readLaunchState(edit);
   if(edit.type==='series')void loadSeries();
+ }
+ let launchState=$state(null);
+ async function readLaunchState(item){
+  try{const state=await call('game-launch-status',item.id);if(edit===item)launchState=state;}
+  catch(error){if(edit===item){launchState={method:null};toast(error.message,true);}}
+ }
+ function updateLaunch(method){
+  const item=edit;
+  run('Guardando inicio del juego',async()=>{
+   const state=await call(method,item.id);
+   if(state&&edit===item)launchState=state;
+  });
+ }
+ function playGame(){
+  const item=edit;
+  run('Abriendo juego',async()=>{
+   try{
+    const method=await call('game-play',item.id);
+    toast(method==='steam'?'Juego enviado a Steam.':'Ejecutable iniciado.');
+   }finally{if(edit===item)void readLaunchState(item);}
+  });
  }
  function save(){run('Guardando',async()=>{
   const draft=$state.snapshot(edit);
@@ -564,9 +586,20 @@
       {/if}
       {#if edit.copies?.length}<h3 class="copies-title">Copias en tu biblioteca</h3>{/if}
       {#if edit.copies?.length}<div class="copies">{#each edit.copies as copy}<div><strong>{copy.source}</strong><small>{copy.missing?'Ausente en la última importación':copy.installed?'Instalado según Playnite':copy.platforms.join(' · ')||'Plataforma sin registrar'}</small>
-       {#if launchable(copy)}<button type="button" class="small" onclick={()=>run('Abriendo Playnite',()=>call('playnite-launch',{id:edit.id,copyId:copy.id}))}>Jugar con Playnite ↗</button>{/if}
       </div>{/each}</div>{/if}
       {#if edit.type==='game'}
+       {#if edit.id}
+        <fieldset><legend>En este equipo</legend>
+         <div class="actions">
+          <button type="button" class="primary" disabled={!launchState?.method||!!busy} onclick={playGame}>Jugar</button>
+          {#if launchState&&launchState.method!=='steam'}
+           <button type="button" class="small" disabled={!!busy} onclick={()=>updateLaunch('game-launch-select')}>{launchState.method==='executable'?'Cambiar ejecutable':'Elegir ejecutable'}</button>
+           {#if launchState.method==='executable'||launchState.missing}<button type="button" class="text" disabled={!!busy} onclick={()=>updateLaunch('game-launch-forget')}>Quitar ejecutable</button>{/if}
+          {/if}
+         </div>
+         <p class="muted" aria-live="polite">{!launchState?'Comprobando instalación…':launchState.method==='steam'?'Instalación local de Steam detectada.':launchState.method==='executable'?launchState.name:launchState.missing?'No se encuentra el ejecutable guardado.':'Elige el ejecutable de un juego instalado en este equipo.'}</p>
+        </fieldset>
+       {/if}
        <div class="actions"><button type="button" class="small" onclick={()=>{const title=edit.title,id=edit.steamId;close();clearSearch();query=title;remote(undefined,id);}}>Comparar precios de este juego</button></div>
       {/if}
       <label>Notas<textarea rows="2" maxlength="4000" bind:value={edit.notes}></textarea></label>

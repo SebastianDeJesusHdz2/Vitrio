@@ -3,7 +3,6 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { spawn } = require('node:child_process');
 const { openStore, stripText, categoryScope } = require('./store.cjs');
 const { createApi, MAL_REDIRECT } = require('./api.cjs');
 const { catalog, catalogSelection, embeddedPoster, fromMalXml } = require('./export.cjs');
@@ -12,6 +11,7 @@ const { createPlayniteLink } = require('./playnite-link.cjs');
 const { copyCovers, coverName } = require('./covers.cjs');
 const { createCoverLookup } = require('./online-covers.cjs');
 const { searchComparison } = require('./price-comparison.cjs');
+const { createGameLauncher } = require('./game-launch.cjs');
 
 const capture = process.argv.includes('--capture') && !app.isPackaged;
 const smoke = process.argv.includes('--check-startup');
@@ -33,7 +33,7 @@ let api;
 let secrets;
 let playnite;
 let lookupCover;
-let localPlayniteId;
+let gameLauncher;
 let closing = false;
 const coversRoot = path.join(app.getPath('userData'), 'covers');
 
@@ -78,7 +78,7 @@ function snapshot() {
     items:store.all('library'), lists:store.all('lists'), settings:store.settings(),
     account:api.account(), configured:api.credentials(), redirect:MAL_REDIRECT,
     api:api.status(), playnite:store.get('config','lastPlaynite'), lastSync:store.get('config','malSync'),
-    watchedFile:!!playnite.currentFile(), capture, version:app.getVersion(), localPlayniteId,
+    watchedFile:!!playnite.currentFile(), capture, version:app.getVersion(),
     conflicts:pending.filter((entry) => entry.conflict),
     queued:Object.fromEntries(['anime','manga'].map((type) => [type,pending.filter((entry) => entry.id.startsWith(type + ':mal:')).length])),
   };
@@ -162,6 +162,7 @@ const handlers = {
   'item-delete': (id) => store.transaction(() => {
     store.remove('library', id);
     store.remove('pending', id);
+    store.remove('config','launch:' + id);
     for (const list of store.all('lists')) {
       if (list.items.includes(id)) store.saveList({ ...list, items:list.items.filter((itemId) => itemId !== id) });
     }
@@ -223,24 +224,10 @@ const handlers = {
     return result;
   },
   'playnite-stop': () => playnite.disconnect(),
-  'playnite-launch': async ({ id, copyId }) => {
-    const item = store.get('library',id);
-    const copy = item?.copies.find((candidate) => candidate.id === copyId && candidate.installed && !candidate.missing);
-    const prefix = localPlayniteId + '/';
-    if (!localPlayniteId || !copy?.id.startsWith(prefix)) throw Error('Esta copia no figura como instalada en el Playnite de este equipo.');
-    const gameId = copy.id.slice(prefix.length);
-    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(gameId)) throw Error('El identificador de Playnite no es válido.');
-    const desktop = path.join(process.env.LOCALAPPDATA,'Playnite','Playnite.DesktopApp.exe');
-    if (!fs.existsSync(desktop)) {
-      await shell.openExternal('playnite://playnite/start/' + gameId);
-      return;
-    }
-    await new Promise((resolve,reject) => {
-      const child = spawn(desktop,['--start',gameId],{detached:true,stdio:'ignore',windowsHide:true});
-      child.once('error',reject);
-      child.once('spawn',() => { child.unref(); resolve(); });
-    });
-  },
+  'game-launch-status': (id) => gameLauncher.status(id),
+  'game-launch-select': (id) => gameLauncher.select(id),
+  'game-launch-forget': (id) => gameLauncher.forget(id),
+  'game-play': (id) => gameLauncher.play(id),
   'mal-xml': async () => {
     const file = await chooseFile('Exportación de MyAnimeList',['xml','gz']);
     if (!file) return null;
@@ -380,6 +367,13 @@ async function createWindow(uiSession) {
       (await until(()=>button('Buscar en IGDB'),'Busca ficha detallada en IGDB')).click();
       (await until(()=>button('Elegir edición'),'Resultado de IGDB')).click();
       await until(()=>document.querySelector('.game-metadata')?.textContent.includes('Estudio de prueba'),'Muestra metadatos de la edición elegida');
+      (await until(() => button('Elegir ejecutable'),'Configurar lanzamiento local')).click();
+      (await until(() => {
+        const play = button('Jugar');
+        return play && !play.disabled && play;
+      },'Se puede jugar desde el ejecutable local')).click();
+      await until(() => document.querySelector('.toast')?.textContent.includes('Ejecutable iniciado.'),'Lanza desde Vitrio');
+      await until(() => !button('Guardar ficha')?.disabled,'Recupera los controles de la ficha');
       button('Guardar ficha').click();
       await until(() => !document.querySelector('.dialog')&&!document.querySelector('.toast')?.textContent.includes('Guardando'),'Guarda la ficha de juego');
       const clear = document.querySelector('.search button[aria-label="Limpiar búsqueda"]');
@@ -482,15 +476,19 @@ app.whenReady().then(async () => {
     },
   }) : () => null;
   playnite = createPlayniteLink(store,importPlaynite);
-  const playniteFile = !capture && !smoke && playniteDefaultFile();
-  if (playniteFile) {
-    const id = (await fsp.readFile(path.join(path.dirname(playniteFile),'library-id.txt'),'utf8').catch(() => '')).trim();
-    if (/^[a-f0-9-]{36}$/i.test(id)) localPlayniteId = id;
-  }
+  gameLauncher = createGameLauncher({
+    store,
+    chooseExecutable:() => chooseFile('Ejecutable',process.platform === 'win32' ? ['exe'] : ['*']),
+    openSteam:(url) => shell.openExternal(url),
+    ...(smoke || capture ? {
+      roots:()=>[], chooseExecutable:async()=>smoke ? process.execPath : null,
+      start:async()=>{}, openSteam:async()=>{},
+    } : {}),
+  });
   if (capture) require('./demo.cjs').seed(store);
   if (smoke) {
     const empty = snapshot();
-    if (empty.items.length || empty.account || empty.watchedFile || empty.localPlayniteId || empty.playnite ||
+    if (empty.items.length || empty.account || empty.watchedFile || empty.playnite ||
         ['malClient', 'malSecret', 'tmdb', 'omdb', 'igdbClient', 'igdbSecret'].some((key) => empty.configured[key])) {
       throw Error('La instalación nueva contiene datos de una biblioteca o conexión previa.');
     }
