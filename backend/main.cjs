@@ -324,19 +324,6 @@ async function createWindow(uiSession) {
       " } return false; })()"
     );
     if (!ready) throw Error('El instalador no pudo abrir la biblioteca o guardar un favorito.');
-    const mixedPrices = await win.webContents.executeJavaScript(
-      "(async () => {" +
-      " const input = document.querySelector('input[aria-label=\"Buscar por título\"]');" +
-      " if (!input) return false; input.value = 'Juego de prueba';" +
-      " input.dispatchEvent(new Event('input',{bubbles:true}));" +
-      " input.form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));" +
-      " for(let i=0;i<30;i++) {" +
-      "  const text = document.querySelector('.result')?.textContent || '';" +
-      "  if(text.includes('Eneba de prueba') && text.includes('Fanatical de prueba') && document.querySelectorAll('.price-candidates button').length === 2 && document.querySelector('.price-candidates img')?.naturalWidth > 0) return true;" +
-      "  await new Promise(resolve => setTimeout(resolve,100));" +
-      " } return false; })()"
-    );
-    if (!mixedPrices) throw Error('El instalador no pudo mostrar las ofertas de ambas fuentes juntas.');
     const libraryFlows = await win.webContents.executeJavaScript(`(${async function () {
       const button = (text, scope = document) => [...scope.querySelectorAll('button')].find((element) => element.textContent.trim() === text);
       const openCard = (title) => document.querySelector(`button[aria-label="Abrir ${title}"]`);
@@ -352,12 +339,27 @@ async function createWindow(uiSession) {
         }
         throw Error(message);
       }
-      const search = (query) => {
+      const search = async (query) => {
         const input = document.querySelector('.search input');
         fill(input, query);
-        input.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        const submit = input.form.querySelector('button[type="submit"]');
+        await until(() => !submit.disabled, 'El buscador acepta la consulta');
+        input.form.requestSubmit(submit);
+      };
+      const imageReady = (selector) => {
+        const image = document.querySelector(selector);
+        if (!image) return false;
+        image.loading = 'eager';
+        return image.naturalWidth > 0;
       };
 
+      await search('Juego de prueba');
+      await until(() => {
+        const text = document.querySelector('.result')?.textContent || '';
+        return text.includes('Eneba de prueba') && text.includes('Fanatical de prueba') &&
+          document.querySelectorAll('.price-candidates button').length === 2;
+      }, 'Ofertas de ambos proveedores y dos ediciones');
+      await until(() => imageReady('.price-candidates img'), 'Miniatura en el comparador');
       document.querySelectorAll('.price-candidates button')[1].click();
       await until(() => {
         const text = document.querySelector('.result')?.textContent;
@@ -385,8 +387,8 @@ async function createWindow(uiSession) {
       button('Cine').click();
       await until(() => document.querySelector('h1')?.textContent === 'Cine', 'Abre Cine');
       button('En curso', document.querySelector('.filters')).click();
-      search('Otro nombre');
-      await until(() => document.querySelector('.result .catalog-thumb img')?.naturalWidth > 0, 'Miniatura de Cine');
+      await search('Otro nombre');
+      await until(() => imageReady('.result .catalog-thumb img'), 'Miniatura de Cine');
       (await until(() => button('Agregar', document.querySelector('.result') ?? document), 'Resultado de Cine')).click();
       (await until(() => button('Guardar ficha'), 'Ficha de Cine')).click();
       await until(() => openCard('Película de prueba'), 'La película debe aparecer sin cambiar de sección');
@@ -419,8 +421,8 @@ async function createWindow(uiSession) {
       button('Anime').click();
       await until(() => button('Buscar en MyAnimeList'), 'Buscador de anime');
       if (button('Agregar título')) throw Error('Anime ofrece crear fichas manuales');
-      search('Anime de prueba');
-      await until(() => document.querySelector('.result .catalog-thumb img')?.naturalWidth > 0, 'Miniatura de Anime');
+      await search('Anime de prueba');
+      await until(() => imageReady('.result .catalog-thumb img'), 'Miniatura de Anime');
       (await until(() => button('Agregar', document.querySelector('.result') ?? document), 'Resultado de MyAnimeList')).click();
       const watched = await until(() => [...document.querySelectorAll('.dialog label')].find((label) => label.textContent.includes('Episodios vistos'))?.querySelector('input'), 'Editor de progreso de anime');
       fill(watched, '3');
@@ -431,7 +433,7 @@ async function createWindow(uiSession) {
       for (const [section,title] of [['Manga','Manga de prueba'],['Libros','Libro de prueba']]) {
         button(section).click();
         await until(() => document.querySelector('h1')?.textContent === section,'Abre ' + section);
-        search(title);
+        await search(title);
         (await until(() => button('Agregar',document.querySelector('.result') ?? document),'Resultado de ' + section)).click();
         (await until(() => button('Guardar ficha'),'Ficha de ' + section)).click();
         await until(() => openCard(title),'Guarda ' + section);
