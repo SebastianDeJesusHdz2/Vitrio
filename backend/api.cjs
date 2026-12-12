@@ -3,6 +3,7 @@ const http = require('node:http');
 const { stripText } = require('./store.cjs');
 const { createGameSearch } = require('./game-search.cjs');
 const { createExtraCatalogs } = require('./extra-catalogs.cjs');
+const { API_KEYS } = require('./api-key-backup.cjs');
 
 const hour = 3600000;
 const day = 24 * hour;
@@ -252,7 +253,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     });
   }
   function credentials() {
-    return { ...Object.fromEntries(['tmdb','omdb','malClient','malSecret','igdbClient','igdbSecret'].map((key) => [key, !!secrets.get(key)])), secure:secrets.persistent };
+    return { ...Object.fromEntries(API_KEYS.map(key => [key,!!secrets.get(key)])), secure:secrets.persistent };
   }
   function account() {
     const token = secrets.get('malToken');

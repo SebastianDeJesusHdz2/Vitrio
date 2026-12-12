@@ -28,6 +28,7 @@
  let learnedCovers=$state({}), brokenCovers=$state({}), priceCovers=$state({});
  const requestedCovers=new Set();
  let modal=$state(''),listName=$state(''),exportList=$state(''),collectionCategory=$state(''),covers=$state(true),onlineCovers=$state(false);
+ let backupPassword=$state(''),confirmBackupPassword=$state('');
  const exportLists=$derived.by(()=>{
   if(!collectionCategory)return db.lists;
   const ids=new Set(db.items.filter(item=>item.type===collectionCategory).map(item=>item.id));
@@ -101,7 +102,7 @@
  function resetQuery(){query='';clearSearch();searchInput?.focus();}
  function navigate(next){page=next;query='';filter='';shop='';listId='';clearSearch();document.querySelector('main')?.scrollTo(0,0);if(next==='anime'&&db.account&&!db.settings.offline)sync(false,false,'anime');}
  function openSettings(tab='appearance'){settingsSection=tab;navigate('settings');}
- function close(){edit=null;modal='';}
+ function close(){edit=null;modal='';backupPassword='';confirmBackupPassword='';}
  onMount(()=>{
   load().then(async()=>{
    if(!db.capture)return;
@@ -217,6 +218,16 @@
  });}
  function external(url){call('open-external',url).catch(e=>toast(e.message,true));}
  function credential(key,forget=false){run('Guardando credencial',async()=>{await call('secret-save',{name:key,value:forget?'':secret[key]});secret[key]='';await load();toast('Credenciales actualizadas');});}
+ function transferKeys(){
+  const exporting=modal==='keys-export';
+  run(exporting?'Cifrando claves':'Importando claves',async()=>{
+   if(exporting&&backupPassword!==confirmBackupPassword)throw Error('Las contraseñas no coinciden.');
+   const count=await call(exporting?'api-keys-export':'api-keys-import',{password:backupPassword});
+   if(count===null)return;
+   close();await load();
+   toast(exporting?'Archivo de claves guardado':count===1?'1 clave importada':count+' claves importadas');
+  });
+ }
  function connect(){run('Esperando autorización',async()=>{await call('authorize');await load();toast('Cuenta conectada. Ya puedes sincronizar.');});}
  function disconnect(){run('Desconectando',async()=>{await call('disconnect');await load();});}
  function listToggle(list){const id=edit.id;run('Guardando lista',async()=>{await call('list-save',{...list,items:list.items.includes(id)?list.items.filter(x=>x!==id):[...list.items,id]});await load();});}
@@ -471,6 +482,10 @@
     {/each}
     <p class="muted">Si registraste MyAnimeList como Web, guarda el Client ID y el Client Secret. Copia esta URL de retorno en App Redirect URL <code>{db.redirect||'http://127.0.0.1:34191/callback'}</code></p><p class="muted">TVmaze y SuperDuperBundle funcionan sin clave.</p>
     <p class="muted">IGDB es opcional. Guarda las credenciales de una aplicación de tipo Confidential registrada en Twitch para completar las fichas de juegos.</p>
+    <div class="row"><div><strong>Transferir claves a otro equipo</strong><small>Archivo cifrado con contraseña</small></div>
+     <div class="actions"><button class="small" disabled={!!busy||!keys.some(([key])=>db.configured[key])} onclick={()=>modal='keys-export'}>Exportar claves</button>
+     <button class="small" disabled={!!busy} onclick={()=>modal='keys-import'}>Importar claves</button></div>
+    </div>
     <div class="row"><strong>Consultas externas</strong><button class="small" onclick={()=>setting({offline:!db.settings.offline})}>{db.settings.offline?'Desactivadas':'Activadas'}</button></div>
    </section>
    <section class="panel">
@@ -492,7 +507,7 @@
  {#if edit||modal}
   <div class="overlay" role="presentation">
    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-heading">
-    <div class="split"><h2 id="dialog-heading">{edit?(edit.id?'Editar ficha':'Agregar a mi biblioteca'):modal==='export'?'Exportar colección':modal==='restore'?'Restaurar respaldo':modal==='credits'?'Fuentes y atribuciones':modal==='rename'?'Editar lista':'Nueva lista'}</h2><button class="close" aria-label="Cerrar" onclick={close}>×</button></div>
+    <div class="split"><h2 id="dialog-heading">{edit?(edit.id?'Editar ficha':'Agregar a mi biblioteca'):modal==='export'?'Exportar colección':modal==='restore'?'Restaurar respaldo':modal==='keys-export'?'Exportar claves de API':modal==='keys-import'?'Importar claves de API':modal==='credits'?'Fuentes y atribuciones':modal==='rename'?'Editar lista':'Nueva lista'}</h2><button class="close" aria-label="Cerrar" onclick={close}>×</button></div>
     {#if edit}
      <form onsubmit={e=>{e.preventDefault();save();}}>
       <label>Título<input required maxlength="300" bind:value={edit.title} readonly={edit.provider==='playnite'}></label>
@@ -621,6 +636,15 @@
      <p>El respaldo se combina con tu biblioteca actual. Al elegir una categoría, solo se restauran sus fichas y sus listas.</p>
      <label>Categoría a restaurar<select bind:value={collectionCategory}><option value="">Lo que incluya el archivo</option>{#each nav as [id,label]}<option value={id}>{label}</option>{/each}</select></label>
      <div class="dialog-actions"><button class="primary" disabled={!!busy} onclick={restoreBackup}>Elegir archivo JSON</button></div>
+    {:else if modal==='keys-export'||modal==='keys-import'}
+     {@const exporting=modal==='keys-export'}
+     <p>{exporting?'Crea una contraseña de al menos 12 caracteres. La necesitarás para abrir el archivo en el otro equipo.':'Introduce la contraseña del archivo. Se actualizarán las claves incluidas en el respaldo y se conservarán las demás.'}</p>
+     <p>MyAnimeList requiere autorizar la cuenta por separado en el equipo nuevo.</p>
+     <form onsubmit={e=>{e.preventDefault();transferKeys();}}>
+      <label>Contraseña del archivo<input type="password" required minlength="12" maxlength="256" autocomplete={exporting?'new-password':'current-password'} bind:value={backupPassword}></label>
+      {#if exporting}<label>Confirmar contraseña<input type="password" required minlength="12" maxlength="256" autocomplete="new-password" bind:value={confirmBackupPassword}></label>{/if}
+      <div class="dialog-actions"><button class="primary" type="submit" disabled={!!busy||backupPassword.trim().length<12||(exporting&&!confirmBackupPassword)}>{exporting?'Guardar archivo cifrado':'Elegir archivo e importar'}</button></div>
+     </form>
     {:else if modal==='credits'}
      <p>Vitrio usa la API de TMDB. TMDB no respalda ni certifica esta aplicación.</p>
      {#each [['TMDB','https://www.themoviedb.org'],['MyAnimeList','https://myanimelist.net'],['TVmaze · CC BY-SA','https://www.tvmaze.com/api'],['OMDb · CC BY-NC','https://www.omdbapi.com'],['SuperDuperBundle','https://superduperbundle.com/tools/api/'],['IGDB','https://www.igdb.com'],['Open Library','https://openlibrary.org']] as [label,url]}<button class="text" onclick={()=>external(url)}>{label} ↗</button>{/each}

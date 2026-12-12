@@ -22,13 +22,13 @@ Las capturas de Vitrio 0.2.3 usan una biblioteca ficticia.
 
 ## Instalación
 
-Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.2.5).
+Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.2.6).
 
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
-| Windows x64 | `Vitrio-0.2.5-win-x64.exe` | Ejecuta el instalador para tu usuario para abrir Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-0.2.5-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.2.5-linux-amd64.deb`. |
-| Otras distribuciones compatibles x64 | `Vitrio-0.2.5-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.2.5-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Windows x64 | `Vitrio-0.2.6-win-x64.exe` | Ejecuta el instalador para tu usuario para abrir Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-0.2.6-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.2.6-linux-amd64.deb`. |
+| Otras distribuciones compatibles x64 | `Vitrio-0.2.6-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.2.6-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
 
@@ -51,6 +51,8 @@ En **Series**, elige una temporada y episodio disponibles. **Marcar hasta aquí*
 
 Desde una ficha de **Videojuegos**, **Jugar** usa Steam si detecta el juego en una biblioteca local. Para otros juegos, pulsa **Elegir ejecutable** y selecciona el archivo del juego instalado en el equipo. En Windows usa un archivo .exe y en Linux un archivo con permiso de ejecución. La ruta se guarda solo en el equipo actual. Steam y cualquier otro cliente que el juego requiera siguen gestionando sus propias sesiones.
 
+Para migrar tus claves de API, entra en **Configuración → APIs → Exportar claves** y guarda el archivo cifrado con una contraseña. En el otro equipo, usa **Importar claves** con el mismo archivo y contraseña. Las claves correspondientes al archivo se actualizan y las demás se conservan. La colección se migra aparte y la cuenta de MyAnimeList se vuelve a autorizar.
+
 ## Respaldo
 
 **Exportar colección** genera un JSON restaurable desde Configuración o un HTML visual que puedes abrir sin conexión. Ambos formatos permiten exportar toda la biblioteca o una categoría. Al restaurar puedes aplicar solo una categoría de un respaldo completo o abrir un respaldo parcial. El HTML incluye fichas con información de la colección, buscador, filtros y portadas locales incrustadas si están disponibles. También puedes habilitar portadas en línea, que necesitan internet al abrirlo. La exportación excluye las credenciales.
@@ -68,6 +70,7 @@ Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de
 
 ## Historial de versiones
 
+- **0.2.6** · Exportación e importación de claves de API con un archivo cifrado para migrar entre equipos.
 - **0.2.5** · Corrige la exportación de Playnite y actualiza el estado de instalación al instalar o desinstalar juegos.
 - **0.2.4** · Inicio de juegos instalados mediante Steam o un ejecutable local, desde la ficha de Vitrio.
 - **0.2.3** · Botón para limpiar búsquedas, respaldo y restauración por categoría, catálogo HTML con portadas opcionales y capturas actualizadas.

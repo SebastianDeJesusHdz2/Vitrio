@@ -7,4 +7,6 @@ release/
 local/
 playnite-export.json
 credentials.bin
+credentials.bin.*.tmp
+*.vitrio-keys
 library-id.txt

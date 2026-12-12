@@ -12,6 +12,7 @@ const { copyCovers, coverName } = require('./covers.cjs');
 const { createCoverLookup } = require('./online-covers.cjs');
 const { searchComparison } = require('./price-comparison.cjs');
 const { createGameLauncher } = require('./game-launch.cjs');
+const { API_KEYS, API_BACKUP_LIMIT, validateBackupPassword, collectApiKeys, encryptApiKeys, decryptApiKeys, applyApiKeys } = require('./api-key-backup.cjs');
 
 const capture = process.argv.includes('--capture') && !app.isPackaged;
 const smoke = process.argv.includes('--check-startup');
@@ -35,6 +36,7 @@ let playnite;
 let lookupCover;
 let gameLauncher;
 let closing = false;
+let transferringKeys = false;
 const coversRoot = path.join(app.getPath('userData'), 'covers');
 
 function playniteDefaultFile() {
@@ -49,21 +51,24 @@ function credentials(dir) {
   if (persistent && fs.existsSync(file)) {
     try { values = JSON.parse(safeStorage.decryptString(fs.readFileSync(file))); } catch { /* Volver a autorizar. */ }
   }
-  return {
-    persistent,
-    get: (name) => values[name],
-    set(name,value) {
-      const next = { ...values };
+  function setMany(changes) {
+    const next = { ...values };
+    for (const [name,value] of Object.entries(changes)) {
       if (value) next[name] = value;
       else delete next[name];
-      if (persistent) {
-        const temp = file + '.tmp';
+    }
+    if (persistent) {
+      const temp = file + '.' + randomUUID() + '.tmp';
+      try {
         fs.writeFileSync(temp, safeStorage.encryptString(JSON.stringify(next)), { mode:0o600 });
         fs.renameSync(temp, file);
+      } finally {
+        fs.rmSync(temp,{force:true});
       }
-      values = next;
-    },
-  };
+    }
+    values = next;
+  }
+  return {persistent,get:(name)=>values[name],set:(name,value)=>setMany({[name]:value}),setMany};
 }
 
 function openExternal(value) {
@@ -141,6 +146,46 @@ async function chooseFile(name, extensions, defaultPath) {
   const result = await dialog.showOpenDialog(win,{ defaultPath, properties:['openFile'], filters:[{ name, extensions }] });
   return result.canceled ? null : result.filePaths[0];
 }
+function updateApiKeys(values) {
+  if (applyApiKeys(secrets,values)) store.transaction(() => {
+    store.remove('config','malSync');
+    store.remove('config','malSync:manga');
+  });
+}
+async function transferApiKeys(action,password) {
+  validateBackupPassword(password);
+  if (transferringKeys) throw Error('Ya hay una transferencia de claves en curso.');
+  transferringKeys = true;
+  const filename = 'vitrio-respaldo.vitrio-keys';
+  const label = 'Claves cifradas de Vitrio';
+  const extension = 'vitrio-keys';
+  const smokeFile = path.join(sessionDirectory,filename);
+  try {
+    if (action === 'export') {
+      const values = collectApiKeys(secrets);
+      const count = Object.keys(values).length;
+      if (!count) throw Error('Configura una clave de API antes de exportar.');
+      const destination = smoke ? {canceled:false,filePath:smokeFile} :
+        await dialog.showSaveDialog(win,{title:'Exportar claves de API',defaultPath:filename,filters:[{name:label,extensions:[extension]}]});
+      if (destination.canceled || !destination.filePath) return null;
+      await atomicWrite(destination.filePath,await encryptApiKeys(values,password));
+      return count;
+    }
+    const chosen = smoke ? smokeFile : await chooseFile(label,[extension]);
+    if (!chosen) return null;
+    const file = await fsp.open(chosen,'r');
+    let values;
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size > API_BACKUP_LIMIT) throw Error('El archivo de claves no es válido o supera el tamaño permitido.');
+      values = await decryptApiKeys(await file.readFile('utf8'),password);
+    } finally { await file.close(); }
+    updateApiKeys(values);
+    return Object.keys(values).length;
+  } finally {
+    transferringKeys = false;
+  }
+}
 function seriesSource({id, provider, externalId}) {
   const item = id ? store.get('library',id) : { type:'series', provider, externalId:String(externalId || '') };
   if (item?.type !== 'series' || !['tmdb','tvmaze'].includes(item.provider) || !/^\d{1,15}$/.test(item.externalId)) throw Error('Serie de catálogo inválida.');
@@ -171,13 +216,12 @@ const handlers = {
   'list-delete': (id) => store.remove('lists',id),
   'settings-save': (input) => store.saveSettings(input),
   'secret-save': ({ name, value }) => {
-    if (!['tmdb','omdb','malClient','malSecret','igdbClient','igdbSecret'].includes(name)) throw Error('Credencial inválida.');
-    const previous = secrets.get(name);
-    const next = stripText(value, 2000);
-    if (['malClient','malSecret'].includes(name) && next !== (previous || '')) api.disconnect();
-    secrets.set(name,next);
+    if (!API_KEYS.includes(name)) throw Error('Credencial inválida.');
+    updateApiKeys({[name]:stripText(value,2000)});
     return api.credentials();
   },
+  'api-keys-export': ({password} = {}) => transferApiKeys('export',password),
+  'api-keys-import': ({password} = {}) => transferApiKeys('import',password),
   authorize: () => api.authorization(),
   disconnect: () => api.disconnect(),
   'mal-sync': ({force,type} = {}) => api.sync(force === true,type),
@@ -452,8 +496,26 @@ async function createWindow(uiSession) {
       (await until(() => button('Restaurar JSON'),'Abre restauración')).click();
       const restore = await until(() => document.querySelector('[role="dialog"] select'),'Selector de categoría al restaurar');
       if (![...restore.options].some((option) => option.value === 'series')) throw Error('Falta restauración por categoría.');
+      document.querySelector('.dialog button[aria-label="Cerrar"]').click();
+      button('APIs').click();
+      (await until(() => button('Exportar claves'),'Exportar credenciales de prueba')).click();
+      const pass = 'contraseña de prueba para migrar';
+      const fields = await until(() => {
+        const inputs = document.querySelectorAll('.dialog input[type="password"]');
+        return inputs.length === 2 && inputs;
+      },'Confirmación de contraseña');
+      fields.forEach(input => fill(input,pass));
+      (await until(() => !button('Guardar archivo cifrado')?.disabled && button('Guardar archivo cifrado'),'Guarda archivo cifrado')).click();
+      await until(() => !document.querySelector('.dialog'),'Exportó credenciales');
+      const removed = await window.vitrio.call('secret-save',{name:'igdbSecret',value:''});
+      if (!removed.ok || removed.data.igdbSecret) throw Error('Elimina clave ficticia para probar restauración.');
+      (await until(() => !button('Importar claves')?.disabled && button('Importar claves'),'Importar credenciales')).click();
+      const importPassword = await until(() => document.querySelector('.dialog input[type="password"]'),'Contraseña de importación');
+      fill(importPassword,pass);
+      (await until(() => !button('Elegir archivo e importar')?.disabled && button('Elegir archivo e importar'),'Importa archivo cifrado')).click();
+      await until(() => !document.querySelector('.dialog'),'Importó credenciales');
       const snapshot = await window.vitrio.call('snapshot');
-      return snapshot.data.settings.hiddenTabs.includes('anime') && snapshot.data.items.some((item) => item.provider === 'mal' && item.externalId === '41' && item.watched === 3);
+      return snapshot.data.configured.igdbSecret && snapshot.data.settings.hiddenTabs.includes('anime') && snapshot.data.items.some((item) => item.provider === 'mal' && item.externalId === '41' && item.watched === 3);
     }})()`);
     if (!libraryFlows) throw Error('El instalador no pudo guardar el anime de catálogo con su progreso.');
   }
