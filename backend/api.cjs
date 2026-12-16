@@ -456,7 +456,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     store.put('pending', id, { id, account: queued.account, base: { ...queued.base, ...Object.fromEntries(queued.conflict.map((field) => [field, queued.remote[field]])) } });
     store.remove('config', syncKey(item.type));
   }
-  return { credentials, account, authorization, search, seasons, episodes, prices, exchangeRates, sync, saveProgress, resolveConflict,
+  return { credentials, account, authorization, search, seasons, episodes, prices, exchangeRates, sync, isSyncing:(type) => syncRunning.has(type), saveProgress, resolveConflict,
     bookEditions:extra.bookEditions, gameDetails:extra.gameDetails,
     gameSearch:createGameSearch({request,cached}),
     disconnect: () => { secrets.set('malToken', null); store.remove('config','malSync'); store.remove('config','malSync:manga'); },

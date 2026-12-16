@@ -28,7 +28,7 @@ const safeUrl = (value) => {
 function itemFrom(raw) {
   const title = stripText(raw.title, 300);
   if (!title || !types.includes(raw.type)) throw Error('La ficha tiene un tipo o título inválido.');
-  const provider = ['manual', 'mal', 'tmdb', 'omdb', 'tvmaze', 'playnite', 'openlibrary'].includes(raw.provider) ? raw.provider : 'manual';
+  const provider = ['manual', 'mal', 'tmdb', 'omdb', 'tvmaze', 'playnite', 'heronite', 'openlibrary'].includes(raw.provider) ? raw.provider : 'manual';
   const externalId = key(raw.externalId);
   if (provider === 'mal' && !/^\d+$/.test(externalId)) throw Error('Identificador de MyAnimeList inválido.');
   const id = provider !== 'manual' && externalId ? [raw.type, provider, externalId].join(':') : key(raw.id) || randomUUID();
@@ -157,35 +157,36 @@ function openStore(path) {
     db.exec('DELETE FROM cache WHERE saved < (SELECT saved FROM cache ORDER BY saved DESC LIMIT 1 OFFSET 1999)');
     return value;
   }
-  function playniteImport(input, text) {
+  function importGameLibrary(input, text, provider) {
+    const label = provider === 'heronite' ? 'Heronite' : 'Playnite';
     if (input.schema !== 1 || !key(input.libraryId) || !Array.isArray(input.games) || input.complete !== true) {
-      throw Error('La exportación de Playnite está incompleta o tiene un formato incompatible.');
+      throw Error('La exportación de ' + label + ' está incompleta o tiene un formato incompatible.');
     }
     if (input.games.length > 100000 || input.games.some((game) => !game || !key(game.id) || !stripText(game.title, 300))) {
       throw Error('La exportación contiene juegos inválidos.');
     }
     const hash = createHash('sha256').update(text).digest('hex');
-    const configKey = 'playnite:' + key(input.libraryId);
+    const configKey = provider + ':' + key(input.libraryId);
+    const prefix = gameCopyPrefix(provider, input.libraryId);
     const existingImport = get('config', configKey);
     if (existingImport?.hash === hash) return { unchanged: true };
     const importedAt = Date.parse(input.generatedAt);
     if (!Number.isFinite(importedAt)) throw Error('La exportación tiene una fecha inválida.');
     if (existingImport?.importedAt > importedAt) throw Error('Ya hay una exportación más reciente de esta biblioteca.');
     return transaction(() => {
-      const prefix = key(input.libraryId) + '/';
       const previous = all('library').filter((item) => item.type === 'game');
       const byCopy = new Map(previous.flatMap((item) => item.copies.map((copy) => [copy.id, item.id])));
-      const bySteam = new Map(previous.filter((item) => item.provider === 'playnite' && item.steamId).map((item) => [item.steamId, item.id]));
+      const bySteam = new Map(previous.filter((item) => item.steamId).map((item) => [item.steamId, item.id]));
       const grouped = new Map();
       for (const game of input.games) {
         const copyId = prefix + key(game.id);
         const steamId = /^\d+$/.test(String(game.steamId || '')) ? String(game.steamId) : '';
         const name = stripText(game.title, 300);
-        const identity = byCopy.get(copyId) || bySteam.get(steamId) || ['game', 'playnite', steamId ? 'steam/' + steamId : copyId].join(':');
+        const identity = byCopy.get(copyId) || bySteam.get(steamId) || ['game', provider, steamId ? 'steam/' + steamId : copyId].join(':');
         if (steamId) bySteam.set(steamId, identity);
         if (!grouped.has(identity)) grouped.set(identity, { name, steamId, year: game.year, copies: new Map() });
         grouped.get(identity).copies.set(copyId, {
-          id: copyId, source: game.source || 'Playnite', platforms: game.platforms, installed: game.installed,
+          id: copyId, source: game.source || label, platforms: game.platforms, installed: game.installed,
           favorite: typeof game.favorite === 'boolean' ? game.favorite : undefined, cover:game.cover,
         });
       }
@@ -202,19 +203,53 @@ function openStore(path) {
           (old?.favorite && old.copies.every((copy) => copy.favorite === undefined) ? true : null);
         const favorite = favoriteOverride ?? (copies.some((copy) => !copy.missing && copy.favorite) ||
           (copies.every((copy) => copy.favorite === undefined) && old?.favorite === true));
-        saveItem({ ...old, id, type:'game', title:group.name, provider:'playnite',
-          externalId:id.slice('game:playnite:'.length), copies, favorite, favoriteOverride,
+        saveItem({ ...old, id, type:'game', title:old && old.provider !== provider ? old.title : group.name,
+          provider:old?.provider || provider, externalId:old ? old.externalId : id.slice(('game:' + provider + ':').length),
+          copies, favorite, favoriteOverride,
           steamId:group.steamId || old?.steamId, year:group.year || old?.year },false);
       }
       const info = { hash, importedAt, count: input.games.length };
       put('config', configKey, info);
-      put('config', 'lastPlaynite', info);
+      put('config', provider === 'heronite' ? 'lastHeronite' : 'lastPlaynite', info);
       return info;
     });
   }
+  const playniteImport = (input, text) => importGameLibrary(input, text, 'playnite');
+  const heroniteImport = (input, text) => importGameLibrary(input, text, 'heronite');
+
+  function clearCategory(category) {
+    const scope = categoryScope(category);
+    if (!scope) throw Error('Elige una categoría para eliminar.');
+    return transaction(() => {
+      const ids = new Set(all('library').filter((item) => item.type === scope).map((item) => item.id));
+      for (const id of ids) {
+        remove('library', id);
+        remove('pending', id);
+        remove('config','online-cover:' + id);
+      }
+      for (const list of all('lists')) {
+        const items = list.items.filter((id) => !ids.has(id));
+        if (items.length && items.length !== list.items.length) saveList({ ...list, items });
+        else if (!items.length && list.items.length) remove('lists', list.id);
+      }
+      if (scope === 'game') {
+        db.exec(`DELETE FROM config WHERE id IN ('watch','lastPlaynite','lastHeronite')
+          OR id GLOB 'playnite:*' OR id GLOB 'heronite:*' OR id GLOB 'launch:*'`);
+      }
+      if (scope === 'anime' || scope === 'manga') {
+        remove('config', scope === 'anime' ? 'malSync' : 'malSync:manga');
+        db.prepare('DELETE FROM config WHERE id GLOB ?').run('malItem:*:' + scope + ':mal:*');
+        db.prepare('DELETE FROM pending WHERE id GLOB ?').run(scope + ':mal:*');
+      }
+      return ids.size;
+    });
+  }
+
   function backup(category = '') {
     const scope = categoryScope(category);
-    const library = all('library').filter((item) => !scope || item.type === scope);
+    const library = all('library').filter((item) => !scope || item.type === scope).map((item) => ({
+      ...item, copies:item.copies.map(({ installed, ...portable }) => portable),
+    }));
     const ids = new Set(library.map((item) => item.id));
     return { schema:scope ? 2 : 1, createdAt:new Date().toISOString(),
       ...(scope ? { category:scope } : { settings:settings() }),
@@ -231,7 +266,9 @@ function openStore(path) {
     if (storedCategory && requested && storedCategory !== requested) throw Error('El respaldo corresponde a otra categoría.');
     const scope = storedCategory || requested;
     const items = value.library.filter((item) => !scope || item?.type === scope)
-      .map((item) => itemFrom({ ...item, progress:item?.episodeCounts }));
+      .map((item) => itemFrom({ ...item, progress:item?.episodeCounts,
+        copies:Array.isArray(item?.copies) ? item.copies.map((copy) => copy && { ...copy, installed:false }) : [],
+      }));
     const ids = new Set(items.map((item) => item.id));
     const parsedLists = value.lists.map(listFrom);
     const lists = scope ? scopedLists(parsedLists,ids) : parsedLists;
@@ -257,7 +294,11 @@ function openStore(path) {
       return { items: items.length, lists: lists.length };
     });
   }
-  return { db, get, all, put, remove, transaction, saveItem, saveList, settings, saveSettings, cacheGet, cacheSave, playniteImport, backup, restore };
+  return { db, get, all, put, remove, transaction, saveItem, saveList, settings, saveSettings, cacheGet, cacheSave, playniteImport, heroniteImport, clearCategory, backup, restore };
 }
 
-module.exports = { openStore, itemFrom, stripText, categoryScope };
+function gameCopyPrefix(provider, libraryId) {
+  return (provider === 'heronite' ? 'heronite/' : '') + key(libraryId) + '/';
+}
+
+module.exports = { openStore, itemFrom, stripText, categoryScope, gameCopyPrefix };

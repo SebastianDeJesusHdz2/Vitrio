@@ -28,6 +28,7 @@
  let learnedCovers=$state({}), brokenCovers=$state({}), priceCovers=$state({});
  const requestedCovers=new Set();
  let modal=$state(''),listName=$state(''),exportList=$state(''),collectionCategory=$state(''),covers=$state(true),onlineCovers=$state(false);
+ let clearCategory=$state('game');
  let backupPassword=$state(''),confirmBackupPassword=$state('');
  const exportLists=$derived.by(()=>{
   if(!collectionCategory)return db.lists;
@@ -39,10 +40,10 @@
  const section=$derived(nav.find(([id])=>id===page));
  const visibleNav=$derived(nav.filter(([id])=>!db.settings.hiddenTabs?.includes(id)));
  const items=$derived(db.items.filter(item=>item.type===page));
- const shops=$derived([...new Set(['Steam','Epic Games','GOG','Xbox','itch.io',...items.flatMap(x=>x.copies.map(c=>c.source))])].filter(Boolean));
+ const shops=$derived([...new Set(['Steam','Epic Games','GOG','Xbox','itch.io',...items.flatMap(x=>[...x.copies.map(c=>c.source),...(x.installedSources||[])])])].filter(Boolean));
  const shown=$derived(items.filter(x=>[x.title,...(x.authors||[]),x.isbn].filter(Boolean).some(value=>value.toLowerCase().includes(query.trim().toLowerCase())) &&
-  (!filter||(page==='game'?(filter==='favorites'?x.favorite:x.copies.some(c=>c.installed&&!c.missing&&(!shop||c.source===shop))):x.status===filter)) &&
-  (!shop||page!=='game'||x.copies.some(c=>c.source===shop&&!c.missing)) &&
+  (!filter||(page==='game'?(filter==='favorites'?x.favorite:x.installedSources?.some(source=>!shop||source===shop)):x.status===filter)) &&
+  (!shop||page!=='game'||x.copies.some(c=>c.source===shop&&!c.missing)||x.installedSources?.includes(shop)) &&
   (!listId||db.lists.find(l=>l.id===listId)?.items.includes(x.id))));
  const date=stamp=>stamp?new Date(stamp).toLocaleString('es-MX',{dateStyle:'short',timeStyle:'short'}):'Sin actividad';
  const svg=name=>icons[name]||icons.spark;
@@ -126,30 +127,7 @@
   season=seriesProgress(edit).lastSeason||1;
   seasonOptions=[];seasonEpisodes={};seriesError='';seriesLoading=false;episodeChoice=0;configuringSeasons=false;
   bookEditions=null;gameMatches=null;
-  launchState=null;
-  if(edit.type==='game'&&edit.id)void readLaunchState(edit);
   if(edit.type==='series')void loadSeries();
- }
- let launchState=$state(null);
- async function readLaunchState(item){
-  try{const state=await call('game-launch-status',item.id);if(edit===item)launchState=state;}
-  catch(error){if(edit===item){launchState={method:null};toast(error.message,true);}}
- }
- function updateLaunch(method){
-  const item=edit;
-  run('Guardando inicio del juego',async()=>{
-   const state=await call(method,item.id);
-   if(state&&edit===item)launchState=state;
-  });
- }
- function playGame(){
-  const item=edit;
-  run('Abriendo juego',async()=>{
-   try{
-    const method=await call('game-play',item.id);
-    toast(method==='steam'?'Juego enviado a Steam.':'Ejecutable iniciado.');
-   }finally{if(edit===item)void readLaunchState(item);}
-  });
  }
  function save(){run('Guardando',async()=>{
   const draft=$state.snapshot(edit);
@@ -206,8 +184,26 @@
    if(turn===request)game.cheapSharkStatus='unavailable';
   }
  }
- function importFile(kind,watch=false){run('Importando',async()=>{const r=await call(kind,{watch,auto:watch});if(r===null)return;await load();toast(watch?'Playnite conectado.':r.unchanged?'Archivo ya importado.':kind==='playnite-import'?r.count+' copias leídas.':kind==='mal-xml'?r+' títulos importados.':r.items+' títulos restaurados.');});}
- function disconnectPlaynite(){run('Desconectando Playnite',async()=>{await call('playnite-stop');await load();toast('Playnite desconectado. Tus juegos importados siguen en Vitrio.');});}
+ function importGames(provider,watch=false){run('Importando',async()=>{
+  const result=await call('game-library-import',{provider,watch});
+  if(result===null)return;
+  await load();
+  toast(watch?'Exportación vinculada.':result.unchanged?'Archivo ya importado.':result.count+' copias leídas.');
+ });}
+ function refreshInstalled(){run('Actualizando instalaciones',async()=>{await call('game-installs-refresh');await load();});}
+ function disconnectGameLibrary(){run('Desconectando biblioteca',async()=>{await call('game-library-stop');await load();toast('Exportación desvinculada. Tus juegos siguen en Vitrio.');});}
+ function importMal(){run('Importando',async()=>{
+  const count=await call('mal-xml');
+  if(count===null)return;
+  await load();
+  toast(count+' títulos importados.');
+ });}
+ function eraseCategory(){run('Eliminando fichas',async()=>{
+  const count=await call('category-clear',{category:clearCategory});
+  close();
+  await load();
+  toast(count===1?'1 ficha eliminada.':count+' fichas eliminadas.');
+ });}
  function exportFile(format){run('Exportando',async()=>{
   if(await call('export',{format,category:collectionCategory,listId:exportList,posters:covers,remote:onlineCovers})){close();toast('Colección guardada');}
  });}
@@ -323,7 +319,7 @@
      <div><h1>{section[1]}</h1><p>{section[2]}</p></div>
      <div class="actions">
       {#if db.capture}<span class="badge">Colección de ejemplo</span>{:else if db.settings.offline}<span class="badge">Modo local</span>{/if}
-      {#if !malType(page)}<button class="secondary" onclick={()=>page==='game'?openSettings('libraries'):open()}><span class="icon">{@html svg(page==='game'?'link':'plus')}</span>{page==='game'?'Playnite':'Agregar título'}</button>{/if}
+      {#if !malType(page)}<button class="secondary" onclick={()=>page==='game'?openSettings('libraries'):open()}><span class="icon">{@html svg(page==='game'?'link':'plus')}</span>{page==='game'?'Bibliotecas':'Agregar título'}</button>{/if}
       {#if malType(page)}<button class="secondary" onclick={()=>db.account?sync(true):openSettings('libraries')}>{db.account?'Sincronizar':'MyAnimeList'}</button>{/if}
      </div>
     </section>
@@ -336,11 +332,12 @@
      <button class:selected={!filter} onclick={()=>filter=''}>Todos</button>
      {#if page==='game'}
       <button class:selected={filter==='favorites'} onclick={()=>filter='favorites'}><span class="icon">{@html svg('star')}</span>Favoritos</button>
-      <button class:selected={filter==='installed'} onclick={()=>filter='installed'}>Instalados</button>
+      <button class:selected={filter==='installed'} onclick={()=>{filter='installed';refreshInstalled();}}>Instalados</button>
       <select class="store-filter" aria-label="Tienda" bind:value={shop}><option value="">Todas las tiendas</option>{#each shops as name}<option value={name}>{name}</option>{/each}</select>
      {:else}{#each stateOptions(page) as [id,label]}<button class:selected={filter===id} onclick={()=>filter=id}>{label}</button>{/each}{/if}
      {#if listType(page)}<select aria-label="Filtrar por lista" bind:value={listId}><option value="">Todas las listas</option>{#each db.lists as list}<option value={list.id}>{list.name}</option>{/each}</select><button onclick={()=>{listName='';modal='list';}}>+ Nueva lista</button>{#if listId}<button onclick={editList}>Editar lista</button>{/if}{/if}
     </div>
+    {#if page==='game'&&filter==='installed'}<button class="text" disabled={!!busy} onclick={refreshInstalled}>Actualizar instalaciones</button>{/if}
     {#if ['movie','series'].includes(page)&&query.trim().length>1}<div class="actions"><button class="text" onclick={()=>remote(page==='movie'?'omdb':'tvmaze')}>Buscar en {page==='movie'?'OMDb':'TVmaze'}</button><button class="text" onclick={()=>open()}>Crear ficha manual</button></div>{/if}
     {#if malType(page)&&db.queued?.[page]}<p class="muted">{db.queued[page]} cambios pendientes de sincronizar</p>{/if}
     {#if malType(page)&&db.conflicts.some(conflict=>conflict.id.startsWith(page+':mal:'))}
@@ -394,7 +391,7 @@
      {/if}
      </section>
     {/if}
-    <div class="split library-title"><div><h2>{filter==='installed'?'Instalados':filter==='favorites'?'Favoritos':'Mi biblioteca'}</h2><p>{shown.length} {shown.length===1?'título':'títulos'}{filter==='installed'?' · Según la última exportación de Playnite':''}</p></div>{#if page==='game'&&db.playnite}<small>Importación {date(db.playnite.importedAt)}</small>{/if}</div>
+    <div class="split library-title"><div><h2>{filter==='installed'?'Instalados':filter==='favorites'?'Favoritos':'Mi biblioteca'}</h2><p>{shown.length} {shown.length===1?'título':'títulos'}{filter==='installed'?' · Según Steam y la exportación local vinculada':''}</p></div></div>
     {#if shown.length}
      <div class="grid">{#each shown as item (item.id)}<article class="card" class:favorite-card={item.favorite}>
       <button class="card-body" aria-label={'Abrir '+item.title} onclick={()=>open(item)}>
@@ -409,7 +406,7 @@
           onload={event=>{if(event.currentTarget.naturalWidth<32||event.currentTarget.naturalHeight<32)rejectCover(item,image);}}
           onerror={()=>rejectCover(item,image)}>
         {/if}
-        {#if page==='game'&&item.copies.some(copy=>copy.installed&&!copy.missing)}<small class="installed-badge">Instalado</small>{/if}
+        {#if page==='game'&&item.installedSources?.length}<small class="installed-badge">Instalado</small>{/if}
        </div>
        <div class="card-text"><h3>{item.title}</h3><p>{page==='game'?[...new Set(item.copies.filter(c=>!c.missing).map(c=>c.source))].join(' · ')||'Sin copia activa':(page==='manga'||page==='book'?reading:states)[item.status]}{item.year?' · '+item.year:''}</p></div>
       </button>
@@ -459,14 +456,18 @@
    {:else if settingsSection==='libraries'}
    <section class="panel">
     <div class="panel-head"><span class="tile">{@html svg('link')}</span><div><h2>Bibliotecas</h2><p>Importa tus listas y tus juegos.</p></div></div>
-    <div class="row"><div><strong>Playnite</strong><small>{db.watchedFile?'Conectado':'Desconectado'}{db.playnite?' · '+date(db.playnite.importedAt):''}</small></div>
-     {#if db.watchedFile}<button class="small" disabled={!!busy} onclick={disconnectPlaynite}>Desconectar Playnite</button>
-     {:else}<button class="small" disabled={!!busy} onclick={()=>importFile('playnite-import',true)}>Conectar Playnite</button>{/if}
-    </div>
-    <div class="actions"><button class="text" disabled={!!busy} onclick={()=>importFile('playnite-import')}>Importar archivo</button></div>
-    <p class="muted">El puente lee archivos locales. Se puede dejar conectado y conserva las portadas para verlas sin internet.</p>
+    {#each [['heronite','Heronite'],['playnite','Playnite']] as [provider,label]}
+     <div class="row"><div><strong>{label}</strong><small>{db.gameLibrarySource===provider?'Exportación local vinculada':db[provider]?'Última importación '+date(db[provider].importedAt):'Sin importar'}</small></div>
+      <div class="actions">
+       <button class="small" disabled={!!busy} onclick={()=>importGames(provider)}>Importar JSON</button>
+       {#if db.gameLibrarySource===provider}<button class="text" disabled={!!busy} onclick={disconnectGameLibrary}>Desvincular</button>
+       {:else}<button class="text" disabled={!!busy} onclick={()=>importGames(provider,true)}>Vincular JSON local</button>{/if}
+      </div>
+     </div>
+    {/each}
+    <p class="muted">En Heronite, usa Library Exporter para exportar toda la biblioteca en JSON. Vincula el archivo de este equipo para actualizar Instalados al volver a exportar en la misma ruta.</p>
     <div class="row"><div><strong>MyAnimeList</strong><small>{db.account?.name||'Cuenta sin conectar'}</small></div>{#if db.account}<button class="small" onclick={()=>sync(true)}>Sincronizar</button>{:else}<button class="small" disabled={!db.configured.malClient||db.settings.offline||!!busy} onclick={connect}>Conectar</button>{/if}</div>
-    <div class="actions"><button class="text" onclick={()=>importFile('mal-xml')}>Importar XML de anime o manga</button>{#if db.account}<button class="text" onclick={()=>sync(true,true,'manga')}>Sincronizar manga</button><button class="text" onclick={disconnect}>Desconectar</button>{/if}</div>
+    <div class="actions"><button class="text" onclick={importMal}>Importar XML de anime o manga</button>{#if db.account}<button class="text" onclick={()=>sync(true,true,'manga')}>Sincronizar manga</button><button class="text" onclick={disconnect}>Desconectar</button>{/if}</div>
    </section>
    {:else if settingsSection==='prices'}
     <section class="panel">
@@ -498,6 +499,13 @@
      <div class="panel-head"><span class="tile">{@html svg('export')}</span><div><h2>Exportación y respaldo</h2><p>Guarda tu colección en JSON o consúltala en HTML.</p></div></div>
      <div class="actions"><button class="primary" onclick={openExport}>Exportar colección</button><button class="secondary" onclick={()=>{collectionCategory='';modal='restore';}}>Restaurar JSON</button></div>
     </section>
+    <section class="panel">
+     <div class="panel-head"><span class="tile">{@html svg('status')}</span><div><h2>Eliminar datos de una sección</h2><p>Borra las fichas de la categoría elegida de tu biblioteca local.</p></div></div>
+     <div class="row">
+      <label>Categoría <select aria-label="Categoría a eliminar" bind:value={clearCategory}>{#each nav as [id,label]}<option value={id}>{label}</option>{/each}</select></label>
+      <button class="secondary danger" disabled={!!busy} onclick={()=>modal='clear-category'}>Eliminar datos…</button>
+     </div>
+    </section>
    {/if}
   </div>
  </div>
@@ -507,10 +515,10 @@
  {#if edit||modal}
   <div class="overlay" role="presentation">
    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-heading">
-    <div class="split"><h2 id="dialog-heading">{edit?(edit.id?'Editar ficha':'Agregar a mi biblioteca'):modal==='export'?'Exportar colección':modal==='restore'?'Restaurar respaldo':modal==='keys-export'?'Exportar claves de API':modal==='keys-import'?'Importar claves de API':modal==='credits'?'Fuentes y atribuciones':modal==='rename'?'Editar lista':'Nueva lista'}</h2><button class="close" aria-label="Cerrar" onclick={close}>×</button></div>
+    <div class="split"><h2 id="dialog-heading">{edit?(edit.id?'Editar ficha':'Agregar a mi biblioteca'):modal==='export'?'Exportar colección':modal==='restore'?'Restaurar respaldo':modal==='clear-category'?'Eliminar '+nav.find(([id])=>id===clearCategory)?.[1]:modal==='keys-export'?'Exportar claves de API':modal==='keys-import'?'Importar claves de API':modal==='credits'?'Fuentes y atribuciones':modal==='rename'?'Editar lista':'Nueva lista'}</h2><button class="close" aria-label="Cerrar" onclick={close}>×</button></div>
     {#if edit}
      <form onsubmit={e=>{e.preventDefault();save();}}>
-      <label>Título<input required maxlength="300" bind:value={edit.title} readonly={edit.provider==='playnite'}></label>
+      <label>Título<input required maxlength="300" bind:value={edit.title} readonly={['playnite','heronite'].includes(edit.provider)}></label>
       <div class="input-group"><label>Año<input type="number" min="0" max="3000" bind:value={edit.year}></label><label>Estado<select bind:value={edit.status}>{#each stateOptions(edit.type) as [id,label]}<option value={id}>{label}</option>{/each}</select></label><label>Calificación<input type="number" min="0" max="10" bind:value={edit.score}></label></div>
       {#if edit.description}<p class="muted description">{edit.description}</p>{/if}
       {#if edit.type==='anime'}<label>Episodios vistos {edit.total?'de '+edit.total:''}<input type="number" min="0" max={edit.total||50000} bind:value={edit.watched}></label>{/if}
@@ -600,21 +608,9 @@
        {/if}
       {/if}
       {#if edit.copies?.length}<h3 class="copies-title">Copias en tu biblioteca</h3>{/if}
-      {#if edit.copies?.length}<div class="copies">{#each edit.copies as copy}<div><strong>{copy.source}</strong><small>{copy.missing?'Ausente en la última importación':copy.installed?'Instalado según Playnite':copy.platforms.join(' · ')||'Plataforma sin registrar'}</small>
+      {#if edit.copies?.length}<div class="copies">{#each edit.copies as copy}<div><strong>{copy.source}</strong><small>{copy.missing?'Ausente en la última importación':copy.installed?'Instalado en este equipo':copy.platforms.join(' · ')||'Plataforma sin registrar'}</small>
       </div>{/each}</div>{/if}
       {#if edit.type==='game'}
-       {#if edit.id}
-        <fieldset><legend>En este equipo</legend>
-         <div class="actions">
-          <button type="button" class="primary" disabled={!launchState?.method||!!busy} onclick={playGame}>Jugar</button>
-          {#if launchState&&launchState.method!=='steam'}
-           <button type="button" class="small" disabled={!!busy} onclick={()=>updateLaunch('game-launch-select')}>{launchState.method==='executable'?'Cambiar ejecutable':'Elegir ejecutable'}</button>
-           {#if launchState.method==='executable'||launchState.missing}<button type="button" class="text" disabled={!!busy} onclick={()=>updateLaunch('game-launch-forget')}>Quitar ejecutable</button>{/if}
-          {/if}
-         </div>
-         <p class="muted" aria-live="polite">{!launchState?'Comprobando instalación…':launchState.method==='steam'?'Instalación local de Steam detectada.':launchState.method==='executable'?launchState.name:launchState.missing?'No se encuentra el ejecutable guardado.':'Elige el ejecutable de un juego instalado en este equipo.'}</p>
-        </fieldset>
-       {/if}
        <div class="actions"><button type="button" class="small" onclick={()=>{const title=edit.title,id=edit.steamId;close();clearSearch();query=title;remote(undefined,id);}}>Comparar precios de este juego</button></div>
       {/if}
       <label>Notas<textarea rows="2" maxlength="4000" bind:value={edit.notes}></textarea></label>
@@ -636,6 +632,11 @@
      <p>El respaldo se combina con tu biblioteca actual. Al elegir una categoría, solo se restauran sus fichas y sus listas.</p>
      <label>Categoría a restaurar<select bind:value={collectionCategory}><option value="">Lo que incluya el archivo</option>{#each nav as [id,label]}<option value={id}>{label}</option>{/each}</select></label>
      <div class="dialog-actions"><button class="primary" disabled={!!busy} onclick={restoreBackup}>Elegir archivo JSON</button></div>
+    {:else if modal==='clear-category'}
+     <p>Se eliminarán las fichas de {nav.find(([id])=>id===clearCategory)?.[1]}, su progreso y sus referencias en listas. Las listas que queden vacías por este cambio también se eliminarán.</p>
+     {#if clearCategory==='game'}<p>Se desvinculará el JSON de videojuegos. Tu biblioteca en el launcher se conserva.</p>{/if}
+     {#if malType(clearCategory)}<p>La lista en MyAnimeList se conserva. Si vuelves a sincronizar, tus títulos pueden reaparecer.</p>{/if}
+     <div class="dialog-actions"><button class="secondary" onclick={close}>Cancelar</button><button class="secondary danger" disabled={!!busy} onclick={eraseCategory}>Confirmar eliminación</button></div>
     {:else if modal==='keys-export'||modal==='keys-import'}
      {@const exporting=modal==='keys-export'}
      <p>{exporting?'Crea una contraseña de al menos 12 caracteres. La necesitarás para abrir el archivo en el otro equipo.':'Introduce la contraseña del archivo. Se actualizarán las claves incluidas en el respaldo y se conservarán las demás.'}</p>

@@ -3,15 +3,16 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { openStore, stripText, categoryScope } = require('./store.cjs');
+const { openStore, stripText, categoryScope, gameCopyPrefix } = require('./store.cjs');
 const { createApi, MAL_REDIRECT } = require('./api.cjs');
 const { catalog, catalogSelection, embeddedPoster, fromMalXml } = require('./export.cjs');
 const { scheme, entry, serveRenderer } = require('./renderer.cjs');
-const { createPlayniteLink } = require('./playnite-link.cjs');
+const { createGameLibraryLink } = require('./game-library-link.cjs');
+const { fromHeronite } = require('./heronite.cjs');
 const { copyCovers, coverName } = require('./covers.cjs');
 const { createCoverLookup } = require('./online-covers.cjs');
 const { searchComparison } = require('./price-comparison.cjs');
-const { createGameLauncher } = require('./game-launch.cjs');
+const { findSteamInstalls, steamRoots } = require('./steam-installs.cjs');
 const { API_KEYS, API_BACKUP_LIMIT, validateBackupPassword, collectApiKeys, encryptApiKeys, decryptApiKeys, applyApiKeys } = require('./api-key-backup.cjs');
 
 const capture = process.argv.includes('--capture') && !app.isPackaged;
@@ -32,9 +33,12 @@ let win;
 let store;
 let api;
 let secrets;
-let playnite;
+let gameLibrary;
 let lookupCover;
-let gameLauncher;
+let linkedInstalls = new Set();
+let steamInstalls = new Set();
+let steamScan;
+let gameImportGeneration = 0;
 let closing = false;
 let transferringKeys = false;
 const coversRoot = path.join(app.getPath('userData'), 'covers');
@@ -80,10 +84,19 @@ function openExternal(value) {
 function snapshot() {
   const pending = store.all('pending').filter((entry) => entry.account === api.account()?.id);
   return {
-    items:store.all('library'), lists:store.all('lists'), settings:store.settings(),
+    items:store.all('library').map((item) => {
+      if (item.type !== 'game') return item;
+      const steam = steamInstalls.has(item.steamId);
+      const copies = item.copies.map((copy) => ({
+        ...copy, installed:!copy.missing && (copy.source === 'Steam' && item.steamId ? steam : linkedInstalls.has(copy.id)),
+      }));
+      const installedSources = copies.filter((copy) => copy.installed).map((copy) => copy.source);
+      if (steam && !copies.length) installedSources.push('Steam');
+      return { ...item, copies, installedSources };
+    }), lists:store.all('lists'), settings:store.settings(),
     account:api.account(), configured:api.credentials(), redirect:MAL_REDIRECT,
     api:api.status(), playnite:store.get('config','lastPlaynite'), lastSync:store.get('config','malSync'),
-    watchedFile:!!playnite.currentFile(), capture, version:app.getVersion(),
+    heronite:store.get('config','lastHeronite'), gameLibrarySource:gameLibrary.source(), capture, version:app.getVersion(),
     conflicts:pending.filter((entry) => entry.conflict),
     queued:Object.fromEntries(['anime','manga'].map((type) => [type,pending.filter((entry) => entry.id.startsWith(type + ':mal:')).length])),
   };
@@ -130,17 +143,53 @@ async function catalogPosters(entries) {
   }
   return covers;
 }
-async function importPlaynite(filename, isCurrent = () => true) {
-  const text = (await readFile(filename)).toString('utf8').replace(/^\uFEFF/, '');
+function libraryChanged() {
+  if (win && !win.webContents.isDestroyed()) win.webContents.send('vitrio:library-changed');
+}
+function installsChanged(previous, next) {
+  return previous.size !== next.size || [...next].some((id) => !previous.has(id));
+}
+function refreshSteamInstalls() {
+  if (capture || smoke) return;
+  steamScan ??= steamRoots(process.platform).then(findSteamInstalls).then((next) => {
+    const changed = installsChanged(steamInstalls,next);
+    steamInstalls = next;
+    if (changed) libraryChanged();
+  }).finally(() => { steamScan = undefined; });
+  return steamScan;
+}
+function refreshGameInstalls() {
+  return Promise.all([gameLibrary.refresh(),refreshSteamInstalls()]);
+}
+async function importGameFile(filename, provider, isCurrent) {
+  const text = (await readFile(filename)).toString('utf8').replace(/^\uFEFF/,'');
   if (!isCurrent()) return;
-  const input = JSON.parse(text);
-  if (input.complete === true && Array.isArray(input.games) && input.games.length <= 100000) {
+  const parsed = JSON.parse(text);
+  const input = provider === 'heronite' ? fromHeronite(parsed) : parsed;
+  if (provider === 'playnite' && input?.complete === true && Array.isArray(input.games) && input.games.length <= 100000) {
     await copyCovers(filename,coversRoot,input.games,isCurrent);
   }
   if (!isCurrent()) return;
-  const result = store.playniteImport(input, text);
-  if (!result.unchanged) win?.webContents.send('vitrio:library-changed');
-  return result;
+  const result = provider === 'heronite' ? store.heroniteImport(input,text) : store.playniteImport(input,text);
+  const prefix = gameCopyPrefix(provider,input.libraryId);
+  const installs = new Set(input.games.filter((game) => game.installed === true)
+    .map((game) => prefix + stripText(game.id,240)));
+  if (!result.unchanged) libraryChanged();
+  return { result, installs };
+}
+function setLinkedInstalls(next) {
+  const changed = installsChanged(linkedInstalls,next);
+  linkedInstalls = next;
+  if (changed) libraryChanged();
+}
+async function refreshLinkedFile(file, isCurrent, provider) {
+  try {
+    const imported = await importGameFile(file,provider,isCurrent);
+    if (imported && isCurrent()) setLinkedInstalls(imported.installs);
+  } catch (error) {
+    if (isCurrent() && error.code === 'ENOENT') setLinkedInstalls(new Set());
+    throw error;
+  }
 }
 async function chooseFile(name, extensions, defaultPath) {
   const result = await dialog.showOpenDialog(win,{ defaultPath, properties:['openFile'], filters:[{ name, extensions }] });
@@ -208,6 +257,7 @@ const handlers = {
     store.remove('library', id);
     store.remove('pending', id);
     store.remove('config','launch:' + id);
+    store.remove('config','online-cover:' + id);
     for (const list of store.all('lists')) {
       if (list.items.includes(id)) store.saveList({ ...list, items:list.items.filter((itemId) => itemId !== id) });
     }
@@ -258,20 +308,40 @@ const handlers = {
     const image = original.resize({ width:Math.max(1,Math.round(size.width * scale)), height:Math.max(1,Math.round(size.height * scale)) });
     return image.toDataURL();
   },
-  'playnite-import': async ({ watch, auto } = {}) => {
-    const standard = playniteDefaultFile();
-    const file = auto && standard && fs.existsSync(standard) ? standard :
-      await chooseFile('Exportación de Playnite',['json'],standard);
-    if (!file) return null;
-    const result = await importPlaynite(file);
-    if (watch) playnite.connect(file);
-    return result;
+  'game-library-import': async ({provider, watch} = {}) => {
+    if (!['playnite','heronite'].includes(provider)) throw Error('Biblioteca de juegos inválida.');
+    const generation = gameImportGeneration;
+    const isCurrent = () => generation === gameImportGeneration;
+    const standard = provider === 'playnite' && playniteDefaultFile() || undefined;
+    const file = watch === true && standard && fs.existsSync(standard) ? standard :
+      await chooseFile(provider === 'heronite' ? 'Exportación de Heronite' : 'Exportación de Playnite',['json'],standard);
+    if (!file || !isCurrent()) return null;
+    const imported = await importGameFile(file,provider,isCurrent);
+    if (!imported || !isCurrent()) return null;
+    if (watch === true) {
+      gameLibrary.connect(file,provider);
+      setLinkedInstalls(imported.installs);
+      void gameLibrary.refresh();
+    }
+    return imported.result;
   },
-  'playnite-stop': () => playnite.disconnect(),
-  'game-launch-status': (id) => gameLauncher.status(id),
-  'game-launch-select': (id) => gameLauncher.select(id),
-  'game-launch-forget': (id) => gameLauncher.forget(id),
-  'game-play': (id) => gameLauncher.play(id),
+  'game-library-stop': () => {
+    gameImportGeneration++;
+    gameLibrary.disconnect();
+    setLinkedInstalls(new Set());
+  },
+  'game-installs-refresh': refreshGameInstalls,
+  'category-clear': ({category} = {}) => {
+    if (api.isSyncing(category)) throw Error('Espera a que termine la sincronización de esta sección.');
+    const count = store.clearCategory(category);
+    if (category === 'game') {
+      gameImportGeneration++;
+      gameLibrary.stop();
+      setLinkedInstalls(new Set());
+    }
+    libraryChanged();
+    return count;
+  },
   'mal-xml': async () => {
     const file = await chooseFile('Exportación de MyAnimeList',['xml','gz']);
     if (!file) return null;
@@ -352,7 +422,7 @@ async function createWindow(uiSession) {
   win.webContents.setWindowOpenHandler(() => ({ action:'deny' }));
   win.webContents.on('will-navigate',(event) => event.preventDefault());
   if (!smoke) win.once('ready-to-show',() => win.show());
-  win.on('focus',playnite.refresh);
+  win.on('focus',() => { void refreshGameInstalls(); });
   win.on('closed',() => { win = null; closing = true; });
   await win.loadURL(entry);
   if (smoke) {
@@ -413,12 +483,7 @@ async function createWindow(uiSession) {
       (await until(()=>button('Buscar en IGDB'),'Busca ficha detallada en IGDB')).click();
       (await until(()=>button('Elegir edición'),'Resultado de IGDB')).click();
       await until(()=>document.querySelector('.game-metadata')?.textContent.includes('Estudio de prueba'),'Muestra metadatos de la edición elegida');
-      (await until(() => button('Elegir ejecutable'),'Configurar lanzamiento local')).click();
-      (await until(() => {
-        const play = button('Jugar');
-        return play && !play.disabled && play;
-      },'Se puede jugar desde el ejecutable local')).click();
-      await until(() => document.querySelector('.toast')?.textContent.includes('Ejecutable iniciado.'),'Lanza desde Vitrio');
+      if (button('Jugar') || button('Elegir ejecutable')) throw Error('La ficha sigue ofreciendo ejecutar juegos.');
       await until(() => !button('Guardar ficha')?.disabled,'Recupera los controles de la ficha');
       button('Guardar ficha').click();
       await until(() => !document.querySelector('.dialog')&&!document.querySelector('.toast')?.textContent.includes('Guardando'),'Guarda la ficha de juego');
@@ -497,6 +562,18 @@ async function createWindow(uiSession) {
       const restore = await until(() => document.querySelector('[role="dialog"] select'),'Selector de categoría al restaurar');
       if (![...restore.options].some((option) => option.value === 'series')) throw Error('Falta restauración por categoría.');
       document.querySelector('.dialog button[aria-label="Cerrar"]').click();
+      fill(document.querySelector('[aria-label="Categoría a eliminar"]'),'movie','change');
+      button('Eliminar datos…').click();
+      (await until(() => button('Cancelar'),'Confirma el borrado por sección')).click();
+      const kept = await window.vitrio.call('snapshot');
+      if (!kept.data.items.some((item) => item.type === 'movie')) throw Error('Cancelar borró las fichas.');
+      button('Eliminar datos…').click();
+      (await until(() => button('Confirmar eliminación'),'Elige borrar Cine')).click();
+      await until(() => !document.querySelector('.dialog'),'Termina de borrar Cine');
+      const cleared = await window.vitrio.call('snapshot');
+      if (cleared.data.items.some((item) => item.type === 'movie') || !cleared.data.items.some((item) => item.type === 'series')) {
+        throw Error('El borrado no respetó la categoría elegida.');
+      }
       button('APIs').click();
       (await until(() => button('Exportar claves'),'Exportar credenciales de prueba')).click();
       const pass = 'contraseña de prueba para migrar';
@@ -539,20 +616,11 @@ app.whenReady().then(async () => {
       return (scale < 1 ? source.resize({width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))}) : source).toJPEG(85);
     },
   }) : () => null;
-  playnite = createPlayniteLink(store,importPlaynite);
-  gameLauncher = createGameLauncher({
-    store,
-    chooseExecutable:() => chooseFile('Ejecutable',process.platform === 'win32' ? ['exe'] : ['*']),
-    openSteam:(url) => shell.openExternal(url),
-    ...(smoke || capture ? {
-      roots:()=>[], chooseExecutable:async()=>smoke ? process.execPath : null,
-      start:async()=>{}, openSteam:async()=>{},
-    } : {}),
-  });
+  gameLibrary = createGameLibraryLink(store,refreshLinkedFile);
   if (capture) require('./demo.cjs').seed(store);
   if (smoke) {
     const empty = snapshot();
-    if (empty.items.length || empty.account || empty.watchedFile || empty.playnite ||
+    if (empty.items.length || empty.account || empty.gameLibrarySource || empty.playnite || empty.heronite ||
         ['malClient', 'malSecret', 'tmdb', 'omdb', 'igdbClient', 'igdbSecret'].some((key) => empty.configured[key])) {
       throw Error('La instalación nueva contiene datos de una biblioteca o conexión previa.');
     }
@@ -595,10 +663,10 @@ app.whenReady().then(async () => {
       }
     });
   }
-  playnite.start();
+  gameLibrary.start();
   await createWindow(uiSession);
   if (smoke) app.exit(0);
-  else void playnite.refresh();
+  else void refreshGameInstalls();
 }).catch((error) => {
   if (closing) return;
   if (capture || smoke) console.error(error);
@@ -607,4 +675,4 @@ app.whenReady().then(async () => {
 });
 app.on('second-instance',() => { if (win?.isMinimized()) win.restore(); win?.show(); win?.focus(); });
 app.on('window-all-closed',() => app.quit());
-app.on('before-quit',() => { closing = true; playnite?.stop(); });
+app.on('before-quit',() => { closing = true; gameLibrary?.stop(); });

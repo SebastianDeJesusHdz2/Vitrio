@@ -4,7 +4,7 @@ const { mkdtemp, rm, mkdir, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { entry, serveRenderer } = require('../backend/renderer.cjs');
-const { createPlayniteLink } = require('../backend/playnite-link.cjs');
+const { createGameLibraryLink } = require('../backend/game-library-link.cjs');
 const { openStore } = require('../backend/store.cjs');
 
 test('El protocolo local entrega la página y sus módulos con el tipo correcto', async () => {
@@ -32,7 +32,7 @@ test('Desconectar cancela una lectura pendiente y conserva lo ya importado', asy
   let readStarted;
   const read = new Promise((resolve) => { readStarted = resolve; });
   let calls = 0;
-  const link = createPlayniteLink(store, async (_, isCurrent) => {
+  const link = createGameLibraryLink(store, async (_, isCurrent) => {
     calls++;
     readStarted();
     await new Promise((resolve) => { allowRead = resolve; });
@@ -57,14 +57,14 @@ test('Desconectar cancela una lectura pendiente y conserva lo ya importado', asy
   }
 });
 
-test('Playnite vuelve a leer cuando llega otra exportación durante una importación', async () => {
+test('El vínculo vuelve a leer cuando llega otra exportación durante una importación', async () => {
   const root = await mkdtemp(path.join(tmpdir(),'vitrio-link-'));
   const store = openStore(':memory:');
   let finishFirst;
   let started;
   const began = new Promise((resolve) => { started = resolve; });
   let calls = 0;
-  const link = createPlayniteLink(store,async () => {
+  const link = createGameLibraryLink(store,async () => {
     if (++calls === 1) {
       started();
       await new Promise((resolve) => { finishFirst = resolve; });

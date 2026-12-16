@@ -1,13 +1,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function createPlayniteLink(store, importFile) {
+function createGameLibraryLink(store, importFile) {
   let watcher;
   let timer;
   let generation = 0;
   let pending;
   let dirty = false;
   const currentFile = () => store.get('config', 'watch')?.file;
+  const source = () => currentFile() && (store.get('config','watch').source || 'playnite');
 
   function stop() {
     generation++;
@@ -26,11 +27,12 @@ function createPlayniteLink(store, importFile) {
       return pending;
     }
     const current = generation;
+    const provider = source();
     const isCurrent = () => generation === current;
     pending = Promise.resolve().then(async () => {
       while (isCurrent()) {
         dirty = false;
-        try { await importFile(file,isCurrent); }
+        try { await importFile(file,isCurrent,provider); }
         catch { /* Si el archivo deja de estar disponible, conserva la última importación. */ }
         if (!dirty) break;
       }
@@ -59,8 +61,8 @@ function createPlayniteLink(store, importFile) {
     } catch { /* También se comprueba al volver a la ventana. */ }
   }
 
-  function connect(file) {
-    store.put('config', 'watch', { file });
+  function connect(file, provider) {
+    store.put('config', 'watch', { file, source:provider });
     start();
   }
 
@@ -69,7 +71,7 @@ function createPlayniteLink(store, importFile) {
     stop();
   }
 
-  return { currentFile, refresh, start, stop, connect, disconnect };
+  return { currentFile, source, refresh, start, stop, connect, disconnect };
 }
 
-module.exports = { createPlayniteLink };
+module.exports = { createGameLibraryLink };
