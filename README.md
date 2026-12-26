@@ -2,7 +2,7 @@
 
 Vitrio es una biblioteca personal gratuita de escritorio para Windows y Linux. Reúne Videojuegos, Anime, Manga, Cine, Series y Libros en una base SQLite local. Puedes organizar listas, marcar progreso, comparar precios y llevar tu colección a otra computadora.
 
-Las capturas de Vitrio 0.2.3 usan una biblioteca ficticia.
+Las capturas de Vitrio 3.0.0 usan una biblioteca ficticia.
 
 ![Biblioteca de videojuegos de Vitrio](docs/imagenes/videojuegos.png)
 ![Catálogo HTML de ejemplo con portadas](docs/imagenes/catalogo.png)
@@ -22,15 +22,50 @@ Las capturas de Vitrio 0.2.3 usan una biblioteca ficticia.
 
 ## Instalación
 
-Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v0.2.7).
+Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v3.0.0).
 
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
-| Windows x64 | `Vitrio-0.2.7-win-x64.exe` | Ejecuta el instalador para tu usuario para abrir Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-0.2.7-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-0.2.7-linux-amd64.deb`. |
-| Otras distribuciones compatibles x64 | `Vitrio-0.2.7-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-0.2.7-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Windows x64 | `Vitrio-3.0.0-win-x64.exe` | Ejecuta el instalador para tu usuario para abrir Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-3.0.0-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-3.0.0-linux-amd64.deb`. |
+| Otras distribuciones compatibles x64 | `Vitrio-3.0.0-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-3.0.0-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
+
+## Novedades de la versión 3.0.0
+
+Puedes crear una colección con **Nueva ficha**, guardar tus propias portadas, llevar el progreso, crear listas y abrir juegos locales sin instalar Heronite o Playnite. La aplicación incluye Electron y SQLite.
+
+### Navegación y organización
+
+- **Inicio** muestra las categorías, obras en curso, actividad reciente, favoritos y juegos instalados. Contrae la barra lateral para ver más fichas. **Ctrl + K** busca en todas las secciones visibles por título, nombre alternativo, autor, ISBN, identificador, etiqueta o franquicia.
+- Elige entre **Portadas**, **Compacta**, **Lista** y **Estantería**. Vitrio recuerda la vista y muestra hasta 60 fichas por página. Las portadas se solicitan al acercarse a la zona visible.
+- Ordena por actividad, año, calificación, título, tiempo de juego o franquicia. Los filtros inteligentes identifican favoritos, puntuaciones de 8 o más, posibles duplicados por título, fichas sin actividad y elementos archivados.
+- **Seleccionar** permite elegir varias fichas o todos los resultados para cambiar estado, añadir etiquetas, agrupar por franquicia, marcar favoritos o archivar. El orden por franquicia muestra los grupos, sus avances y un filtro por nombre. Puedes mezclar categorías en tus listas.
+- En la ficha puedes guardar alias, notas, una fecha de estreno y un archivo local. El calendario mensual usa las fechas de las fichas. En Estadísticas puedes consultar minutos y sesiones de juego, episodios, capítulos, páginas, juegos por tienda e historial mensual de avances locales. Cada obra conserva hasta 365 registros de actividad.
+- **F11** activa la pantalla completa. En Videojuegos, un mando estándar permite mover el foco con la cruceta o el stick izquierdo, abrir una ficha con A y cambiar de página con los botones superiores.
+
+### Videojuegos y portadas
+
+1. Guarda una ficha y pulsa **Vincular juego** para elegir el ejecutable. En Linux el archivo debe tener permiso de ejecución. Para Steam introduce su ID numérico en la ficha si Vitrio no lo detectó.
+2. Usa **Jugar**. Al abrir un ejecutable directo, Vitrio mide la duración del proceso mientras permanece abierto. Para enlaces de Steam o Playnite, pulsa **Finalizar sesión** al terminar. Puedes corregir los minutos en la ficha. Al salir de Vitrio se cierran los contadores activos.
+3. En Linux puedes elegir un ID de Flatpak, un número de juego de Lutris o un identificador de Heroic. En Windows las copias compatibles de Playnite admiten su enlace de inicio. Cada protocolo utiliza el cliente que le corresponde. Las rutas y los vínculos de lanzamiento se guardan solo en el equipo donde se configuraron.
+4. **Videojuegos → Bibliotecas** ofrece un asistente con importación puntual y vínculo de un JSON local. Puedes mantener un vínculo activo a la vez y conservar fichas de ambos gestores. El asistente incluye un acceso a la descarga del puente para Playnite.
+5. **Videojuegos → Portadas** muestra el tamaño de la caché, las imágenes que faltan y los reintentos. La búsqueda por lotes se puede detener. Primero se aprovechan las imágenes locales de Steam y Heronite. Si las consultas externas están habilitadas, se prueban los enlaces de Epic, GOG y Amazon disponibles en los datos de Heronite y la búsqueda de Steam. La disponibilidad depende del proveedor. Una portada manual tiene prioridad.
+6. La importación reconoce las claves de Steam con prefijo sideload_steam_. Para colecciones anteriores intenta recuperar los identificadores usando los datos locales. Si faltan coincidencias, vuelve a importar el JSON de Heronite. Las miniaturas obtenidas se conservan en Vitrio.
+
+### Anime y manga
+
+- **Revisar biblioteca** compara los identificadores de todas las páginas de la cuenta conectada. Muestra las obras ausentes y las exclusivas de Vitrio. **Sincronizar y recuperar** trae las fichas faltantes y envía el progreso pendiente. Los conflictos se resuelven por ficha.
+- La búsqueda de catálogo solicita hasta 100 resultados. Las fichas sincronizadas incorporan títulos alternativos y fechas completas disponibles. El buscador local admite palabras en distinto orden, acentos y puntuación.
+- En **Configuración → Bibliotecas** puedes activar la inclusión de títulos con clasificación adulta y cambiar la sincronización automática al entrar en Anime o Manga. Tras cambiar el filtro, utiliza la revisión y recuperación.
+- Los botones **+1** permiten avanzar un episodio, capítulo o página. En Cine puedes marcar una película como vista desde la tarjeta.
+
+### Recuperación
+
+Al iniciar con una colección existente se guarda una copia JSON al día, hasta siete días con actividad de inicio. En **Configuración → Apariencia** puedes cambiar esta opción y abrir la carpeta de respaldos. Para recuperar un archivo utiliza **Exportación y respaldo → Restaurar JSON**. La papelera permite recuperar fichas quitadas individualmente y su pertenencia a listas existentes. El borrado completo de una categoría es definitivo.
+
+Al exportar manualmente en JSON puedes incluir miniaturas locales con un presupuesto de 32 MB para imágenes adicionales. Los respaldos automáticos contienen los datos de la colección y las imágenes integradas en las fichas. Las credenciales se transfieren por separado.
 
 ## Integraciones
 
@@ -50,7 +85,7 @@ Las búsquedas externas se activan bajo demanda y reutilizan datos recientes. Vi
 
 En **Series**, elige una temporada y episodio disponibles. **Marcar hasta aquí** completa las temporadas anteriores y marca hasta el episodio elegido, mientras que **Marcar solo este episodio** cambia únicamente ese episodio. Las fichas manuales permiten configurar cuántas temporadas y episodios tienen.
 
-En **Videojuegos → Instalados**, Vitrio consulta las bibliotecas locales de Steam al abrir la pestaña y al volver a la ventana. Para otras tiendas, muestra las instalaciones de la última exportación local vinculada. El botón **Actualizar instalaciones** vuelve a leer ambas fuentes. Los juegos se inician desde sus respectivos lanzadores.
+En **Videojuegos → Instalados**, Vitrio consulta las bibliotecas locales de Steam al abrir la pestaña y al volver a la ventana. Para otras tiendas, muestra las instalaciones de la última exportación local vinculada. El botón **Actualizar instalaciones** vuelve a leer ambas fuentes. Puedes iniciar un juego desde la ficha o su tarjeta.
 
 En **Configuración → Exportación y respaldo → Eliminar datos de una sección**, elige una categoría y confirma. Se borran sus fichas y referencias en las listas de Vitrio. Si eliges Videojuegos, se desvincula también el archivo de la biblioteca. Tus otras categorías y los datos en servicios externos se conservan.
 
@@ -72,6 +107,8 @@ npm start
 Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de Playnite en `integrations/playnite/`. El empaquetado se ejecuta en cada sistema con `npm run pack:win` o `npm run pack:linux`. Las capturas muestran datos ficticios.
 
 ## Historial de versiones
+
+- **3.0.0** · Inicio, navegación lateral, calendario, estadísticas, edición múltiple, progreso rápido, búsqueda global, revisión de MyAnimeList, reparación de portadas, lanzamiento y registro de sesiones, asistente de conexión, papelera y respaldos automáticos.
 
 - **0.2.7** · Importación y vínculo de bibliotecas de Heronite, detección local de instalaciones de Steam y respaldo de videojuegos sin estado de instalación. Se retira el inicio de juegos desde Vitrio y se añade la eliminación por categoría con confirmación.
 - **0.2.6** · Exportación e importación de claves de API con un archivo cifrado para migrar entre equipos.

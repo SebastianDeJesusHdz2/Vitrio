@@ -18,13 +18,14 @@ const unique = (values) => [...new Set(values.map((value) => stripText(value, 12
 const number = (value) => Math.min(100000, Math.max(0, Math.floor(Number(value) || 0)));
 const texts = (values) => unique(Array.isArray(values) ? values : []).slice(0, 32);
 const safeUrl = (value) => {
-  if (typeof value === 'string' && value.length <= 1100000 && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value)) return value;
+  if (typeof value === 'string' && value.length <= 1100000 && /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(value)) return value;
   try {
     const url = new URL(value);
     return url.protocol === 'https:' ? url.href : '';
   } catch { return ''; }
 };
 
+const numberDate = value => Number.isSafeInteger(value) && value>0 && value<8640000000000000 ? value : 0;
 function itemFrom(raw) {
   const title = stripText(raw.title, 300);
   if (!title || !types.includes(raw.type)) throw Error('La ficha tiene un tipo o título inválido.');
@@ -35,6 +36,12 @@ function itemFrom(raw) {
   const progress = typeof raw.progress === 'object' && raw.progress !== null ? raw.progress : {};
   return {
     id, title, type: raw.type, provider, externalId,
+    aliases:texts(raw.aliases), tags:texts(raw.tags), franchise:stripText(raw.franchise,120),
+    archived:raw.archived===true, releaseDate:/^\d{4}-\d{2}-\d{2}$/.test(raw.releaseDate) ? raw.releaseDate : '',
+    history:Array.isArray(raw.history)?raw.history.filter(entry=>numberDate(entry?.at)).slice(-365)
+      .map(entry=>({at:entry.at,minutes:number(entry.minutes),units:number(entry.units)})):[],
+    touched:numberDate(raw.touched), playMinutes:number(raw.playMinutes), sessions:number(raw.sessions),
+    lastPlayed:numberDate(raw.lastPlayed), customPoster:safeUrl(raw.customPoster),
     year: Math.max(0, Math.min(3000, Number(raw.year) || 0)),
     status: statuses.includes(raw.status) ? raw.status : 'pending',
     score: Math.max(0, Math.min(10, Math.floor(Number(raw.score) || 0))),
@@ -138,12 +145,15 @@ function openStore(path) {
   function saveSettings(input) {
     const current = settings();
     for (const [name, allowed] of Object.entries({
-      theme:['dark','light','system'], accent:['mint','orchid','amber','ocean','rose','slate','coral','lime','teal','ruby','copper','lavender','olive','fuchsia','electric'],
+      view:['grid','dense','rows','shelf'],theme:['dark','light','system'], accent:['mint','orchid','amber','ocean','rose','slate','coral','lime','teal','ruby','copper','lavender','olive','fuchsia','electric'],
       surface:['forest','graphite','navy','stone','smoke'], frame:['glow','line','double','dashed','none'], currency:['MXN','USD','EUR'],
     })) {
       if (allowed.includes(input[name])) current[name] = input[name];
     }
     if (/^[A-Z]{2}$/.test(input.region ?? '')) current.region = input.region;
+    for (const flag of ['includeAdult','autoSync','autoBackup','compactNav']) {
+      if (typeof input[flag] === 'boolean') current[flag] = input[flag];
+    }
     if (typeof input.offline === 'boolean') current.offline = input.offline;
     if (Array.isArray(input.hiddenTabs)) current.hiddenTabs = types.filter((type) => input.hiddenTabs.includes(type));
     return put('config', 'settings', current);
@@ -226,15 +236,17 @@ function openStore(path) {
         remove('library', id);
         remove('pending', id);
         remove('config','online-cover:' + id);
+        remove('config','launch:' + id);
       }
       for (const list of all('lists')) {
         const items = list.items.filter((id) => !ids.has(id));
         if (items.length && items.length !== list.items.length) saveList({ ...list, items });
         else if (!items.length && list.items.length) remove('lists', list.id);
       }
+      db.prepare("DELETE FROM config WHERE id GLOB 'trash:*' AND json_extract(data,'$.item.type')=?").run(scope);
       if (scope === 'game') {
         db.exec(`DELETE FROM config WHERE id IN ('watch','lastPlaynite','lastHeronite')
-          OR id GLOB 'playnite:*' OR id GLOB 'heronite:*' OR id GLOB 'launch:*'`);
+          OR id GLOB 'playnite:*' OR id GLOB 'heronite:*'`);
       }
       if (scope === 'anime' || scope === 'manga') {
         remove('config', scope === 'anime' ? 'malSync' : 'malSync:manga');

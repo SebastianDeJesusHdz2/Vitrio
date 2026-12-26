@@ -16,7 +16,7 @@ function fromHeronite(input) {
     ids.add(game.key);
     return {
       id:createHash('sha256').update(game.key).digest('hex'), title, source,
-      steamId:source === 'Steam' ? /^steam_([1-9]\d{0,9})$/.exec(game.key)?.[1] : undefined,
+      steamId:source === 'Steam' ? /^(?:sideload_)?steam_([1-9]\d{0,9})$/.exec(game.key)?.[1] : undefined,
       platforms:game.platforms, favorite:game.favourite === true, installed:game.installed === true,
     };
   });

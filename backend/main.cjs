@@ -34,7 +34,35 @@ let store;
 let api;
 let secrets;
 let gameLibrary;
-let lookupCover;
+let lookupCover, artwork, desktop;
+const dataRoots = [path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'),'.local','share'),'heronite'),
+  path.join(app.getPath('appData'),'heronite'),path.join(app.getPath('appData'),'Heronite')];
+async function migrateSteam() {
+  const ids = new Set();
+  for (const root of await steamRoots(process.platform)) {
+    if (!root) continue;
+    const files = await fsp.readdir(path.join(root,'appcache','librarycache')).catch(()=>[]);
+    for (const name of files) if (/^\d+$/.test(name)) ids.add(name);
+  }
+  for (const root of dataRoots) {
+    try {
+      const data = JSON.parse(await fsp.readFile(path.join(root,'local_library','library.json'),'utf8'));
+      for (const key of Object.keys(data.games||{})) if (/^steam_\d+$/.test(key)) ids.add(key.slice(6));
+    } catch { /* Optional local library. */ }
+  }
+  require('./artwork.cjs').recoverSteamIds(store,ids);
+}
+
+async function checkpoint() {
+  const directory = path.join(app.getPath('userData'),'backups');
+  await fsp.mkdir(directory,{recursive:true});
+  const name = 'vitrio-'+new Date().toISOString().slice(0,10)+'.json';
+  const files = (await fsp.readdir(directory)).filter(file=>/^vitrio-\d{4}-\d{2}-\d{2}\.json$/.test(file)).sort();
+  if (!files.includes(name) && store.db.prepare('SELECT 1 FROM library LIMIT 1').get()) {
+    await atomicWrite(path.join(directory,name),JSON.stringify(store.backup()));
+    for (const file of files.slice(0,Math.max(0,files.length-6))) await fsp.unlink(path.join(directory,file));
+  }
+}
 let linkedInstalls = new Set();
 let steamInstalls = new Set();
 let steamScan;
@@ -82,21 +110,30 @@ function openExternal(value) {
 }
 
 function snapshot() {
+  const paths = new Map(store.db.prepare("SELECT id,data FROM config WHERE id GLOB 'launch:*'").all()
+    .map(row=>[row.id.slice(7),JSON.parse(row.data)]));
+  const cachedArt = new Map(store.db.prepare("SELECT id,data FROM config WHERE id GLOB 'online-cover:game:*'").all()
+    .map(row=>[row.id.slice('online-cover:'.length),coverName(JSON.parse(row.data).file)]));
   const pending = store.all('pending').filter((entry) => entry.account === api.account()?.id);
   return {
     items:store.all('library').map((item) => {
+      const link = paths.get(item.id);
+      if (link?.type===item.type) item.linkedFile = link.kind ? link.kind+' · '+link.target : path.basename(link.file);
       if (item.type !== 'game') return item;
+      item.cachedArt = cachedArt.get(item.id);
+      item.running = desktop.sessions.has(item.id);
       const steam = steamInstalls.has(item.steamId);
       const copies = item.copies.map((copy) => ({
         ...copy, installed:!copy.missing && (copy.source === 'Steam' && item.steamId ? steam : linkedInstalls.has(copy.id)),
       }));
       const installedSources = copies.filter((copy) => copy.installed).map((copy) => copy.source);
-      if (steam && !copies.length) installedSources.push('Steam');
+      if (link?.file && item.linkedFile && fs.existsSync(link.file)) installedSources.push('Local');
+      if (steam && !installedSources.includes('Steam')) installedSources.push('Steam');
       return { ...item, copies, installedSources };
     }), lists:store.all('lists'), settings:store.settings(),
     account:api.account(), configured:api.credentials(), redirect:MAL_REDIRECT,
     api:api.status(), playnite:store.get('config','lastPlaynite'), lastSync:store.get('config','malSync'),
-    heronite:store.get('config','lastHeronite'), gameLibrarySource:gameLibrary.source(), capture, version:app.getVersion(),
+    heronite:store.get('config','lastHeronite'), gameLibrarySource:gameLibrary.source(), capture, linux:process.platform==='linux', windows:process.platform==='win32', version:app.getVersion(),
     conflicts:pending.filter((entry) => entry.conflict),
     queued:Object.fromEntries(['anime','manga'].map((type) => [type,pending.filter((entry) => entry.id.startsWith(type + ':mal:')).length])),
   };
@@ -106,8 +143,8 @@ async function atomicWrite(filename, value) {
   try { await fsp.writeFile(temp, value, { mode:0o600 }); await fsp.rename(temp, filename); }
   finally { await fsp.rm(temp, { force:true }); }
 }
-async function readFile(filename) {
-  if ((await fsp.stat(filename)).size > 48 * 1024 * 1024) throw Error('El archivo supera el límite de 48 MB.');
+async function readFile(filename,limit=48) {
+  if ((await fsp.stat(filename)).size > limit * 1024 * 1024) throw Error('El archivo supera el límite de '+limit+' MB.');
   return fsp.readFile(filename);
 }
 function portablePoster(image) {
@@ -121,7 +158,7 @@ async function catalogPosters(entries) {
   const covers = new Map();
   let budget = 32 * 1024 * 1024;
   for (const item of entries) {
-    const local = embeddedPoster(item.poster) ? portablePoster(nativeImage.createFromDataURL(item.poster)) : '';
+    const local = item.customPoster?.startsWith('data:') ? portablePoster(nativeImage.createFromDataURL(item.customPoster)) : embeddedPoster(item.poster) ? portablePoster(nativeImage.createFromDataURL(item.poster)) : '';
     let poster = local;
     if (!poster && item.type === 'game') {
       const cached = store.get('config','online-cover:' + item.id)?.file;
@@ -165,11 +202,14 @@ async function importGameFile(filename, provider, isCurrent) {
   const text = (await readFile(filename)).toString('utf8').replace(/^\uFEFF/,'');
   if (!isCurrent()) return;
   const parsed = JSON.parse(text);
+  artwork?.reset();
   const input = provider === 'heronite' ? fromHeronite(parsed) : parsed;
   if (provider === 'playnite' && input?.complete === true && Array.isArray(input.games) && input.games.length <= 100000) {
     await copyCovers(filename,coversRoot,input.games,isCurrent);
   }
   if (!isCurrent()) return;
+  if (provider==='heronite' && store.get('config','heronite:collection')?.importedAt===Date.parse(input.generatedAt))
+    require('./artwork.cjs').recoverSteamIds(store,input.games.map(game=>game.steamId).filter(Boolean));
   const result = provider === 'heronite' ? store.heroniteImport(input,text) : store.playniteImport(input,text);
   const prefix = gameCopyPrefix(provider,input.libraryId);
   const installs = new Set(input.games.filter((game) => game.installed === true)
@@ -247,13 +287,55 @@ const handlers = {
     if (item?.type !== 'game' || typeof value !== 'boolean') throw Error('Juego o favorito inválido.');
     return store.saveItem({...item,favorite:value,favoriteOverride:value});
   },
+  'mal-review':type=>api.review(type),
+  'backups-open':async ()=>{
+    const dir=path.join(app.getPath('userData'),'backups');
+    await fsp.mkdir(dir,{recursive:true});
+    return shell.openPath(dir);
+  },
+  'bulk-edit':({ids,patch})=>store.transaction(()=>{
+    for (const id of new Set(ids)) {
+      const item=store.get('library',id);
+      if (!item) continue;
+      const changes={};
+      for (const field of ['favorite','archived','franchise']) if (Object.hasOwn(patch,field)) changes[field]=patch[field];
+      if (patch.tag) changes.tags=[...(item.tags||[]),patch.tag];
+      if (patch.status) changes.status=patch.status;
+      const saved=store.saveItem({...item,...changes,touched:Date.now()});
+      if (patch.status) api.saveProgress(saved,item);
+    }
+  }),
   'item-save': (input) => store.transaction(() => {
+    input.touched=Date.now();
     const previous = input.id && store.get('library',input.id);
+    const field={anime:'watched',book:'pagesRead',manga:'chaptersRead'}[input.type];
+    if (field && input[field]>(previous?.[field]||0)) {
+      input.history=[...(previous?.history||[]),{at:Date.now(),units:input[field]-(previous?.[field]||0)}];
+    }
+    if (previous?.type==='game' && previous.steamId!==input.steamId) store.remove('config','online-cover:'+input.id);
     const item = store.saveItem(input);
     api.saveProgress(item, previous);
     return item;
   }),
+  'trash-list':()=>store.db.prepare("SELECT id,data FROM config WHERE id GLOB 'trash:*'").all().map(row=>{
+    const {item,at}=JSON.parse(row.data);
+    return {id:row.id,title:item.title,type:item.type,at};
+  }).sort((a,b)=>b.at-a.at),
+  'trash-recover':key=>store.transaction(()=>{
+    if(typeof key!=='string'||!key.startsWith('trash:'))throw Error('Registro inválido.');
+    const data=store.get('config',key);
+    if (!data || store.get('library',data.item.id)) throw Error('La ficha ya existe o la copia no está disponible.');
+    store.saveItem(data.item,false);
+    for (const id of data.lists) {
+      const list=store.get('lists',id);
+      if(list)store.saveList({...list,items:[...list.items,data.item.id]});
+    }
+    store.remove('config',key);
+  }),
+  'trash-empty':()=>store.db.exec("DELETE FROM config WHERE id GLOB 'trash:*'"),
   'item-delete': (id) => store.transaction(() => {
+    const item=store.get('library',id);
+    if(item)store.put('config','trash:'+id,{item,at:Date.now(),lists:store.all('lists').filter(list=>list.items.includes(id)).map(list=>list.id)});
     store.remove('library', id);
     store.remove('pending', id);
     store.remove('config','launch:' + id);
@@ -274,7 +356,7 @@ const handlers = {
   'api-keys-import': ({password} = {}) => transferApiKeys('import',password),
   authorize: () => api.authorization(),
   disconnect: () => api.disconnect(),
-  'mal-sync': ({force,type} = {}) => api.sync(force === true,type),
+  'mal-sync': ({force,type,repair} = {}) => api.sync(force === true,type,repair===true),
   'conflict-resolve': ({id,choice}) => api.resolveConflict(id,choice),
   search: ({type, query, provider}) => api.search(type,query,provider),
   seasons: (input) => api.seasons(seriesSource(input)),
@@ -290,7 +372,26 @@ const handlers = {
     const details = await api.gameSearch.offers(id);
     return {...details,offers:details.offers.map((offer) => ({...offer,provider:'CheapShark'}))};
   },
-  'game-cover': (id) => lookupCover(store.get('library',id)),
+  'game-cover': (id) => artwork.get(store.get('library',id)),
+  'cover-retry': id=>artwork.get(store.get('library',id),true),
+  'cover-report':async ()=>{
+    const files = await fsp.readdir(coversRoot,{withFileTypes:true}).catch(()=>[]);
+    let bytes=0;
+    const names=new Set();
+    for (const file of files) if (file.isFile() && coverName(file.name)) {
+      names.add(file.name);
+      bytes+=(await fsp.stat(path.join(coversRoot,file.name)).catch(()=>null))?.size||0;
+    }
+    const missing=[];
+    let failed=0;
+    for (const item of store.all('library')) {
+      if (item.type!=='game'||item.customPoster||item.poster?.startsWith('data:')||item.copies.some(c=>names.has(c.cover))) continue;
+      const state=store.get('config','online-cover:'+item.id);
+      if (!names.has(state?.file)) missing.push(item.id);
+      if (state?.retry) failed++;
+    }
+    return {bytes,missing,failed,files:names.size};
+  },
   'price-cover': (steamId) => {
     if (typeof steamId !== 'string' || !/^\d{1,12}$/.test(steamId)) return null;
     return lookupCover({ id:'price:steam:' + steamId, type:'game', steamId });
@@ -353,7 +454,7 @@ const handlers = {
     const scope = categoryScope(category);
     const file = await chooseFile('Respaldo Vitrio',['json']);
     if (!file) return null;
-    return store.restore(JSON.parse((await readFile(file)).toString('utf8').replace(/^\uFEFF/,'')),scope);
+    return store.restore(JSON.parse((await readFile(file,256)).toString('utf8').replace(/^\uFEFF/,'')),scope);
   },
   export: async ({format,category,listId,posters,remote}) => {
     if (!['json','html'].includes(format)) throw Error('Formato inválido.');
@@ -362,7 +463,15 @@ const handlers = {
     const save = await dialog.showSaveDialog(win,{ defaultPath:[filename,scope].filter(Boolean).join('-') + '.' + format, filters:[{name:format.toUpperCase(),extensions:[format]}] });
     if (save.canceled || !save.filePath) return null;
     const backup = store.backup(scope);
-    if (format === 'json') await atomicWrite(save.filePath,JSON.stringify(backup,null,2));
+    if (format === 'json') {
+      if (posters) {
+        const images=await catalogPosters(backup.library);
+        for (const item of backup.library) {
+          if (!item.customPoster && images.has(item.id)) item.customPoster=images.get(item.id);
+        }
+      }
+      await atomicWrite(save.filePath,JSON.stringify(backup));
+    }
     else {
       const {entries} = catalogSelection(backup,listId);
       const images = posters === true ? await catalogPosters(entries) : new Map();
@@ -483,7 +592,7 @@ async function createWindow(uiSession) {
       (await until(()=>button('Buscar en IGDB'),'Busca ficha detallada en IGDB')).click();
       (await until(()=>button('Elegir edición'),'Resultado de IGDB')).click();
       await until(()=>document.querySelector('.game-metadata')?.textContent.includes('Estudio de prueba'),'Muestra metadatos de la edición elegida');
-      if (button('Jugar') || button('Elegir ejecutable')) throw Error('La ficha sigue ofreciendo ejecutar juegos.');
+      if (!button('▶ Jugar',document.querySelector('.dialog')) || !button('Vincular ejecutable')) throw Error('Faltan acciones de lanzamiento.');
       await until(() => !button('Guardar ficha')?.disabled,'Recupera los controles de la ficha');
       button('Guardar ficha').click();
       await until(() => !document.querySelector('.dialog')&&!document.querySelector('.toast')?.textContent.includes('Guardando'),'Guarda la ficha de juego');
@@ -606,7 +715,14 @@ app.whenReady().then(async () => {
   store = openStore(capture || smoke ? ':memory:' : path.join(dir,'library.sqlite'));
   secrets = credentials(dir);
   api = createApi(store,secrets,openExternal);
-  lookupCover = !capture && !smoke ? createCoverLookup({
+  desktop = require('./desktop.cjs').desktopActions({store,dialog,shell,window:()=>win,notify:libraryChanged});
+  Object.assign(handlers,desktop.handlers);
+  app.once('before-quit',desktop.close);
+  if (!capture && !smoke) {
+    if (store.settings().autoBackup!==false) await checkpoint().catch(console.error);
+    await migrateSteam().catch(console.error);
+  }
+  const coverSettings = {
     store, directory:coversRoot, findSteamId:api.gameSearch.coverSteamId,
     toThumbnail: (bytes) => {
       const source = nativeImage.createFromBuffer(bytes);
@@ -615,7 +731,11 @@ app.whenReady().then(async () => {
       const scale = Math.min(1,320/width,480/height);
       return (scale < 1 ? source.resize({width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))}) : source).toJPEG(85);
     },
-  }) : () => null;
+  };
+  lookupCover = !capture && !smoke ? createCoverLookup(coverSettings) : () => null;
+  artwork = !capture && !smoke ? require('./artwork.cjs').createArtwork({
+    store,roots:dataRoots,directory:coversRoot,thumbnail:coverSettings.toThumbnail,lookup:lookupCover
+  }) : {get:()=>null,reset:()=>{}};
   gameLibrary = createGameLibraryLink(store,refreshLinkedFile);
   if (capture) require('./demo.cjs').seed(store);
   if (smoke) {

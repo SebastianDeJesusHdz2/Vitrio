@@ -40,7 +40,7 @@ function createCoverLookup({ store, directory, findSteamId, toThumbnail, fetcher
     if (store.settings().offline || state?.retry > Date.now()) return null;
     const steamId = item.steamId || await findSteamId(item.title);
     if (!/^\d{1,12}$/.test(steamId)) {
-      store.put('config',stateKey,{retry:Date.now()+7*day});
+      store.put('config',stateKey,{retry:Date.now()+day});
       return null;
     }
     const name = filename(steamId);
@@ -78,7 +78,7 @@ function createCoverLookup({ store, directory, findSteamId, toThumbnail, fetcher
       store.put('config',stateKey,{file:name});
       return name;
     }
-    store.put('config',stateKey,{retry:Date.now()+7*day});
+    store.put('config',stateKey,{retry:Date.now()+day});
     return null;
   }
 
@@ -93,4 +93,4 @@ function createCoverLookup({ store, directory, findSteamId, toThumbnail, fetcher
   };
 }
 
-module.exports = { createCoverLookup };
+module.exports = { createCoverLookup, readImage };

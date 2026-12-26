@@ -1,4 +1,8 @@
 const paths = {
+  menu:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  home:'<path d="M3 10 12 3l9 7v11h-6v-7H9v7H3z"/>',
+  calendar:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4M8 15h2m4 0h2"/>',
+  stats:'<path d="M4 3v18h17M9 16v-5m5 5V5m5 11V8"/>',
   game:'<path d="M6 8h12a3 3 0 0 1 3 2.5l1 5a2.5 2.5 0 0 1-4.1 2.4L15.4 16H8.6l-2.5 1.9A2.5 2.5 0 0 1 2 15.5l1-5A3 3 0 0 1 6 8Z"/><path d="M7 11v4m-2-2h4m7-1h.01m3 2h.01"/>',
   anime:'<path d="m12 2 2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4L12 2Zm7 15v5m-2.5-2.5h5"/>',
   movie:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M16 4v16M3 9h5m-5 6h5m8-6h5m-5 6h5"/>',
