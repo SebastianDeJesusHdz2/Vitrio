@@ -2,7 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
 
-function desktopActions({store,dialog,shell,window,notify}) {
+function desktopActions({store,dialog,shell,window,notify,sessionChanged=()=>{}}) {
   const sessions = new Map();
   function game(id) {
     const item = store.get('library',id);
@@ -12,11 +12,13 @@ function desktopActions({store,dialog,shell,window,notify}) {
   function begin(id,start){
     store.put('config','session:'+id,{id,start});
     sessions.set(id,start);
+    sessionChanged(sessions);
   }
   function finish(id,override) {
     const start = sessions.get(id)??store.get('config','session:'+id)?.start;
     if (!start) return;
     sessions.delete(id);
+    sessionChanged(sessions);
     store.remove('config','session:'+id);
     const item = store.get('library',id);
     if (!item) return;

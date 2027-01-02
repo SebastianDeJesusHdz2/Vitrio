@@ -11,6 +11,7 @@ const MAL_REDIRECT = 'http://127.0.0.1:34191/callback';
 const policy = {
   mal: { gap: 1000, quota: 400 }, tmdb: { gap: 500, quota: 500 }, omdb: { gap: 1000, quota: 200 },
   tvmaze: { gap: 1000, quota: 400 }, prices: { gap: 1000, quota: 400 }, exchange:{gap:1000,quota:3},
+  googlebooks:{gap:600,quota:200},
   cheapshark:{gap:1250,quota:105},
   igdb:{gap:1000,quota:80}, openlibrary:{gap:1200,quota:100},
 };
@@ -153,6 +154,18 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     term = stripText(term, 160);
     if (term.length < 2) return { data: [], stale: false };
     const key = type + ':search:' + term.toLocaleLowerCase('es-MX');
+    if(type==='book'&&provider==='googlebooks'){
+      return cached(provider,key,day,async()=>{
+        const url='https://www.googleapis.com/books/v1/volumes?'+query({q:term,maxResults:30,printType:'books',key:secrets.get('googlebooks')||undefined});
+        const data=await request(provider,url);
+        return collection(data.items).filter(row=>row.id&&row.volumeInfo?.title).map(({id,volumeInfo:v})=>({
+          type,provider,externalId:id,title:v.title,authors:v.authors||[],totalPages:v.pageCount,
+          description:textOnly(v.description),publisher:v.publisher,language:v.language,
+          isbn:v.industryIdentifiers?.find(x=>x.type==='ISBN_13')?.identifier||v.industryIdentifiers?.[0]?.identifier,
+          releaseDate:v.publishedDate,year:yearOf(v.publishedDate),poster:v.imageLinks?.thumbnail?.replace(/^http:/,'https:')
+        }));
+      });
+    }
     if (type === 'book') return extra.books(term);
     if (type === 'anime' || type === 'manga') {
       return cached('mal', key+':v3:'+!!store.settings().includeAdult, day, async () => {

@@ -30,14 +30,14 @@ const sessionDirectory = smoke || capture
   : path.join(app.getPath('userData'), 'chromium');
 fs.mkdirSync(sessionDirectory, { recursive:true });
 app.setPath('sessionData',sessionDirectory);
-const approvedHosts = new Set(['superduperbundle.com','store.steampowered.com','www.gog.com','myanimelist.net','www.themoviedb.org','developer.themoviedb.org','www.omdbapi.com','www.tvmaze.com','frankfurter.dev','www.cheapshark.com','github.com','dev.twitch.tv','www.igdb.com','openlibrary.org']);
+const approvedHosts = new Set(['superduperbundle.com','store.steampowered.com','www.gog.com','myanimelist.net','www.themoviedb.org','developer.themoviedb.org','www.omdbapi.com','www.tvmaze.com','frankfurter.dev','www.cheapshark.com','github.com','dev.twitch.tv','console.cloud.google.com','www.igdb.com','openlibrary.org']);
 const rendererRoot = path.join(app.getAppPath(), 'dist');
 let win;
 let store;
 let api;
 let secrets;
 let gameLibrary;
-let lookupCover, artwork, desktop;
+let lookupCover, artwork, desktop,discord;
 const dataRoots = [path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'),'.local','share'),'heronite'),
   path.join(app.getPath('appData'),'heronite'),path.join(app.getPath('appData'),'Heronite')];
 async function migrateSteam() {
@@ -373,7 +373,19 @@ const handlers = {
   }),
   'list-save': (input) => store.saveList(input),
   'list-delete': (id) => store.remove('lists',id),
-  'settings-save': (input) => store.saveSettings(input),
+  'settings-save':input=>{
+    const settings=store.saveSettings(input);
+    discord.refresh(desktop.sessions);
+    return settings;
+  },
+  'discord-status':()=>discord.status(),
+  'discord-set':client=>{
+    if(client==='')store.remove('config','discord');
+    else if(typeof client==='string'&&/^\d{17,20}$/.test(client))store.put('config','discord',client);
+    else throw Error('Escribe el ID de aplicación de Discord.');
+    discord.refresh(desktop.sessions);
+    return discord.status();
+  },
   'secret-save': ({ name, value }) => {
     if (!API_KEYS.includes(name)) throw Error('Credencial inválida.');
     updateApiKeys({[name]:stripText(value,2000)});
@@ -393,6 +405,17 @@ const handlers = {
     const item = store.get('library',id);
     if (item?.type !== 'game') throw Error('Juego inválido.');
     return api.gameDetails(item.title);
+  },
+  'annual-export':async({year,image})=>{
+    if(!Number.isInteger(year)||year<1900||year>9999||typeof image!=='string'||image.length>12000000||!image.startsWith('data:image/png;base64,'))throw Error('Resumen no válido.');
+    const png=nativeImage.createFromDataURL(image);
+    const {width,height}=png.getSize();
+    if(width!==1200||height!==1440)throw Error('Tamaño del resumen incorrecto.');
+    const result=smoke?{filePath:path.join(sessionDirectory,'annual.png')}:
+      await dialog.showSaveDialog(win,{defaultPath:'Vitrio-'+year+'.png',filters:[{name:'Imagen PNG',extensions:['png']}]});
+    if(result.canceled||!result.filePath)return false;
+    await atomicWrite(result.filePath,png.toPNG());
+    return true;
   },
   'price-history':input=>require('./prices.cjs').prices(store,input),
   'price-comparison': (input) => searchComparison(api,input),
@@ -502,6 +525,7 @@ const handlers = {
     await checkpoint(true);
     if(desktop.sessions.size||api.isSyncing('anime')||api.isSyncing('manga'))throw Error('Termina las sesiones y la sincronización antes de restaurar.');
     const result=store.restore(data,scope,mode);
+    discord.refresh(desktop.sessions);
     if(mode==='replace'&&target==='game'){gameImportGeneration++;gameLibrary.stop();setLinkedInstalls(new Set());}
     return result;
   },
@@ -750,6 +774,17 @@ async function createWindow(uiSession) {
       fill(importPassword,pass);
       (await until(() => !button('Elegir archivo e importar')?.disabled && button('Elegir archivo e importar'),'Importa archivo cifrado')).click();
       await until(() => !document.querySelector('.dialog'),'Importó credenciales');
+      button('Estadísticas').click();
+      (await until(()=>!button('Exportar resumen PNG')?.disabled&&button('Exportar resumen PNG'),'Resumen anual')).click();
+      await until(()=>document.body.innerText.includes('Imagen guardada'),'Exportación de resumen');
+      button('Videojuegos').click();
+      (await until(()=>button('Modo consola'),'Abrir modo consola')).click();
+      await until(()=>document.querySelector('.console .chosen'),'Seleccionar juego');
+      button('Buscar',document.querySelector('.console')).click();
+      await until(()=>document.querySelector('.keys'),'Teclado virtual');
+      button('Listo').click();
+      button('Salir',document.querySelector('.console')).click();
+      await until(()=>!document.querySelector('.console'),'Salir de consola');
       const snapshot = await window.vitrio.call('snapshot');
       return snapshot.data.configured.igdbSecret && snapshot.data.settings.hiddenTabs.includes('anime') && snapshot.data.items.some((item) => item.provider === 'mal' && item.externalId === '41' && item.watched === 3);
     }})()`);
@@ -765,10 +800,14 @@ app.whenReady().then(async () => {
   store = openStore(capture || smoke ? ':memory:' : path.join(dir,'library.sqlite'));
   secrets = credentials(dir);
   api = createApi(store,secrets,openExternal);
-  desktop = require('./desktop.cjs').desktopActions({store,dialog,shell,window:()=>win,notify:libraryChanged});
+  discord=require('./presence.cjs').presence(store);
+  desktop = require('./desktop.cjs').desktopActions({store,dialog,shell,window:()=>win,notify:libraryChanged,
+    sessionChanged:sessions=>{if(!closing)discord.refresh(sessions);}
+  });
+  app.once('before-quit',discord.disconnect);
   const bindFile=desktop.handlers['bind-file'];
   desktop.handlers['bind-file']=async input=>{const result=await bindFile(input);await scanLinks();return result;};
-  Object.assign(handlers,desktop.handlers,require('./maintenance.cjs').maintenance({
+  Object.assign(handlers,desktop.handlers,require('./imports.cjs').importHandlers({store,chooseFile,readFile,checkpoint}),require('./maintenance.cjs').maintenance({
     store,root:coversRoot,sessions:desktop.sessions,backup:async()=>{await checkpoint(true);backupError='';}
   }));
   app.once('before-quit',desktop.close);

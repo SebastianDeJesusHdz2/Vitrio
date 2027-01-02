@@ -30,7 +30,7 @@ const numberDate = value => Number.isSafeInteger(value) && value>0 && value<8640
 function itemFrom(raw) {
   const title = stripText(raw.title, 300);
   if (!title || !types.includes(raw.type)) throw Error('La ficha tiene un tipo o título inválido.');
-  const provider = ['manual', 'mal', 'tmdb', 'omdb', 'tvmaze', 'playnite', 'heronite', 'openlibrary'].includes(raw.provider) ? raw.provider : 'manual';
+  const provider = ['manual', 'mal', 'tmdb', 'omdb', 'tvmaze', 'playnite', 'heronite', 'openlibrary','googlebooks','anilist','steam','trakt','jellyfin','heroic','lutris','hardcover','hltb'].includes(raw.provider) ? raw.provider : 'manual';
   const externalId = key(raw.externalId);
   if (provider === 'mal' && !/^\d+$/.test(externalId)) throw Error('Identificador de MyAnimeList inválido.');
   const id = provider !== 'manual' && externalId ? [raw.type, provider, externalId].join(':') : key(raw.id) || randomUUID();

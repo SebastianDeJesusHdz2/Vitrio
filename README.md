@@ -63,6 +63,31 @@ Separa condiciones con espacios. Usa el signo `|` entre alternativas y el guion 
 - **Series** añade archivos por episodio y permite marcar el siguiente capítulo pendiente de la temporada. Las fichas de cine y lectura también permiten iniciar nuevos ciclos de consumo conservando el historial.
 - **Libros** añade minuto de audiolibro, préstamo y fecha de devolución. En las fichas encontrarás estos campos en **Seguimiento y datos adicionales**.
 
+### Modo consola y resumen anual
+
+En **Videojuegos → Modo consola**, usa la cruceta o el stick izquierdo para elegir un juego. Pulsa A para jugar o terminar la sesión, Y para marcar un favorito y X para abrir el teclado virtual. Cambia de filtro con LB y RB, y de página con los gatillos. B vuelve atrás. Con teclado puedes usar las flechas, Intro, F, X, Q, E, Re Pág, Av Pág y Esc. Configura primero el lanzador en la ficha si el juego lo requiere. El modo consola usa la biblioteca local y funciona sin conexión.
+
+En **Estadísticas → Tu año en Vitrio**, selecciona el año y pulsa **Exportar resumen PNG**. La imagen de 1200 × 1440 incluye días activos, obras, horas de juego, gráfica mensual y los tres títulos con más registros. Se guarda en el destino que elijas y puedes revisarla antes de compartirla.
+
+### Otras fuentes de datos
+
+En **Configuración → Bibliotecas → Importar desde otro servicio**, elige una fuente, revisa los títulos detectados y confirma la importación. Vitrio crea una copia previa y añade las fichas nuevas en una transacción. Se omiten coincidencias por identificador del proveedor y, cuando están presentes, Steam ID, ID de MyAnimeList o TMDB de fichas ya vinculadas. Las importaciones son puntuales y de lectura. Las credenciales de esta pantalla se usan solo para la consulta.
+
+| Fuente | Entrada | Contenido |
+|---|---|---|
+| AniList | Usuario público | Anime, manga, puntuaciones y progreso |
+| [Steam Web API](https://partner.steamgames.com/doc/webapi/IPlayerService?l=latam) | SteamID64 y clave | Juegos accesibles y minutos acumulados |
+| Trakt | Usuario público y Client ID | Películas vistas y episodios de series |
+| Jellyfin | URL base HTTPS o localhost, clave e ID de usuario opcional | Cine y series con estado disponible |
+| Heroic | JSON de juegos instalados con título e identificador | Juegos y vínculos opcionales en Linux para entradas con runner compatible |
+| Lutris | Archivo local `pga.db` | Juegos instalados y vínculos opcionales en Linux |
+| Hardcover | CSV con columna `title` y opcionales `author`, `isbn`, `pages`, `status`, `rating` | Libros y puntuaciones sobre cinco |
+| HowLongToBeat | CSV con `title` y `main_story` en horas o `minutes` | Fichas de juegos con duración estimada |
+
+En **Libros** escribe un título y elige **Buscar en Google Books**. Puedes configurar una clave de [Google Books](https://developers.google.com/books/docs/v1/using) en **Configuración → APIs**. Open Library sigue disponible.
+
+**Discord Rich Presence** se activa por separado en **Configuración → Bibliotecas**. Introduce el ID de tu propia [aplicación de Discord](https://discord.com/developers/applications) y activa **Compartir sesiones de juego**. Usa la [conexión RPC local](https://docs.discord.com/developers/topics/rpc) con Discord de escritorio para mostrar el título y el inicio de la sesión. El modo local suspende esta función. La autorización queda fuera de los respaldos.
+
 ### Mantenimiento y recuperación
 
 **Configuración → Mantenimiento** comprueba SQLite, muestra el tamaño de las portadas, detecta vínculos principales rotos y ofrece limpiar la caché de consultas e imágenes huérfanas. Para combinar duplicados, revisa primero ambas fichas. Se conserva el progreso de la principal y se incorporan notas, etiquetas, listas y actividad de la secundaria. Solo se puede absorber una ficha manual sin vínculos ni copias externas. La secundaria queda en la papelera.
@@ -147,7 +172,7 @@ Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de
 
 ## Historial de versiones
 
-- **4.0.0** · Colecciones inteligentes y consultas avanzadas, vistas adicionales, inicio configurable, paginación de bibliotecas grandes, historial mensual y anual, recuperación de sesiones, seguimiento de precios y compras, archivos por episodio y volumen, préstamos, conflictos por campo, mantenimiento y respaldos comprimidos.
+- **4.0.0** · Modo consola, resumen anual exportable en PNG, importaciones externas, Google Books, Discord opcional, colecciones inteligentes y consultas avanzadas, vistas adicionales, inicio configurable, paginación de bibliotecas grandes, historial mensual y anual, recuperación de sesiones, seguimiento de precios y compras, archivos por episodio y volumen, préstamos, conflictos por campo, mantenimiento y respaldos comprimidos.
 - **3.0.0** · Inicio, navegación lateral, calendario, estadísticas, edición múltiple, progreso rápido, búsqueda global, revisión de MyAnimeList, reparación de portadas, lanzamiento y registro de sesiones, asistente de conexión, papelera y respaldos automáticos.
 
 - **0.2.7** · Importación y vínculo de bibliotecas de Heronite, detección local de instalaciones de Steam y respaldo de videojuegos sin estado de instalación. Se retira el inicio de juegos desde Vitrio y se añade la eliminación por categoría con confirmación.

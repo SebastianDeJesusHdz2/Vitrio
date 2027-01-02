@@ -1,4 +1,6 @@
 <script>
+ import Imports from './Imports.svelte';
+ import Console from './Console.svelte';
  import PriceHistory from './PriceHistory.svelte';
  import Collections from './Collections.svelte';
  import Maintenance from './Maintenance.svelte';
@@ -16,8 +18,8 @@
  const malType=type=>['anime','manga'].includes(type);
  const listType=type=>nav.some(row=>row[0]===type);
  const stateOptions=type=>Object.entries(['manga','book'].includes(type)?reading:states).slice(0,['anime','manga','book'].includes(type)?5:3);
- const providers={mal:'MyAnimeList',tmdb:'TMDB',omdb:'OMDb',tvmaze:'TVmaze',prices:'SuperDuperBundle',cheapshark:'CheapShark',exchange:'Frankfurter',igdb:'IGDB',openlibrary:'Open Library'};
- const keys=[['malClient','MyAnimeList · ID de cliente','Client ID','https://myanimelist.net/apiconfig'],['malSecret','MyAnimeList · Secreto de cliente','Client Secret','https://myanimelist.net/apiconfig'],['tmdb','TMDB','Token de lectura','https://www.themoviedb.org/settings/api'],['omdb','OMDb','Clave de OMDb','https://www.omdbapi.com/apikey.aspx'],['igdbClient','IGDB · ID de cliente','Client ID de Twitch','https://dev.twitch.tv/console/apps'],['igdbSecret','IGDB · Secreto de cliente','Client Secret de Twitch','https://dev.twitch.tv/console/apps']];
+ const providers={googlebooks:'Google Books',mal:'MyAnimeList',tmdb:'TMDB',omdb:'OMDb',tvmaze:'TVmaze',prices:'SuperDuperBundle',cheapshark:'CheapShark',exchange:'Frankfurter',igdb:'IGDB',openlibrary:'Open Library'};
+ const keys=[['googlebooks','Google Books · Clave opcional','API key','https://console.cloud.google.com/apis/credentials'],['malClient','MyAnimeList · ID de cliente','Client ID','https://myanimelist.net/apiconfig'],['malSecret','MyAnimeList · Secreto de cliente','Client Secret','https://myanimelist.net/apiconfig'],['tmdb','TMDB','Token de lectura','https://www.themoviedb.org/settings/api'],['omdb','OMDb','Clave de OMDb','https://www.omdbapi.com/apikey.aspx'],['igdbClient','IGDB · ID de cliente','Client ID de Twitch','https://dev.twitch.tv/console/apps'],['igdbSecret','IGDB · Secreto de cliente','Client Secret de Twitch','https://dev.twitch.tv/console/apps']];
  const colors=[['mint','Menta','#a4ebbc'],['orchid','Orquídea','#c5afff'],['amber','Ámbar','#f0c77a'],['ocean','Océano','#8acff1'],['rose','Rosa arcilla','#f0aeb1'],['slate','Azul tinta','#aabefb'],['coral','Coral','#ffa88a'],['lime','Lima','#cee78b'],['teal','Turquesa','#77e2d6'],['ruby','Rubí','#fb9fb3'],['copper','Cobre','#eaba94'],['lavender','Lavanda','#dfb8ee'],['olive','Verde oliva','#c5d187'],['fuchsia','Fucsia','#ff9fd9'],['electric','Azul eléctrico','#a0baff']];
  const settingsTabs=[['appearance','Apariencia','palette'],['maintenance','Mantenimiento','settings'],['libraries','Bibliotecas','link'],['prices','Precios','tag'],['apis','APIs','key'],['collection','Exportación y respaldo','export']];
  const currencies=[['MXN','Peso mexicano'],['USD','Dólar estadounidense'],['EUR','Euro']];
@@ -124,7 +126,7 @@
  const shown=$derived(filtered);
  const totalRows=$derived(db.pagination?.total??shown.length);
  const currentPage=$derived(db.pagination?.position??Math.min(offset,Math.max(0,Math.ceil(totalRows/pageSize)-1)));
- const simpleView=$derived(!!section&&!filter&&!shop&&!smart&&!query&&!group&&!listId&&!picking&&sort==='title'&&!result&&panel!=='search');
+ const simpleView=$derived(!consoleMode&&!!section&&!filter&&!shop&&!smart&&!query&&!group&&!listId&&!picking&&sort==='title'&&!result&&panel!=='search');
  $effect(()=>{
    if(scope===page&&db.pagination&&(!simpleView||db.pagination.position!==offset))
      void load().catch(e=>toast(e.message,true));
@@ -242,6 +244,7 @@
   finally{pendingCount=0;}
  }
  function keyboard(event){
+  if(consoleMode)return;
   if(event.key==='Escape'){
    if(panel)panel='';
    else if(edit||modal)close();
@@ -251,6 +254,21 @@
   if(edit||modal)return;
   if(event.ctrlKey&&event.key.toLowerCase()==='k'){event.preventDefault();changePanel('search');}
   if(event.key==='F11'){event.preventDefault();toggleFocus();}
+ }
+ let consoleMode=$state(false),restoreFullScreen=false;
+ async function switchConsole(){
+   try{
+    if(!consoleMode){
+      restoreFullScreen=focusMode;
+      if(!focusMode)await call('full-screen');
+      focusMode=true;consoleMode=true;
+      await load();
+    }else{
+      if(!restoreFullScreen)await call('full-screen');
+      focusMode=restoreFullScreen;consoleMode=false;
+      await load();
+    }
+   }catch(e){toast(e.message,true);}
  }
  function toggleFocus(){
   call('full-screen').then(()=>focusMode=!focusMode).catch(e=>toast(e.message,true));
@@ -349,7 +367,7 @@
  function openSettings(tab='appearance'){settingsSection=tab;navigate('settings');}
  function close(){opening++;edit=null;restoreMode='merge';modal='';backupPassword='';confirmBackupPassword='';}
  onMount(()=>watchController(
-  ()=>page==='game'&&focusMode&&!panel&&!modal&&!picking,
+  ()=>!consoleMode&&page==='game'&&focusMode&&!panel&&!modal&&!picking,
   delta=>pageTo(Math.max(0,Math.min(currentPage+delta,Math.ceil(totalRows/pageSize)-1)))
  ));
  onMount(()=>{
@@ -598,7 +616,9 @@
  </header>
  <main>
   {#if db.backupError}<p role="alert">Copia automática fallida · {db.backupError}</p>{/if}
-  {#if page==='collections'}
+  {#if consoleMode}
+   <Console {items} {play} {fav} {busy} {now} {posterSrc} exit={switchConsole}/>
+  {:else if page==='collections'}
    <Collections items={activeItems} rules={db.settings.rules||[]} save={rules=>setting({rules})} open={openFromHub}/>
   {:else if ['home','calendar','stats'].includes(page)}
    {@render dashboard()}
@@ -607,6 +627,7 @@
     <section class="page-head">
      <div><h1>{section[1]}</h1><p>{section[2]}</p></div>
      <div class="actions">
+      {#if page==='game'}<button class="secondary" onclick={switchConsole}>Modo consola</button>{/if}
       {#if page==='game'||malType(page)}<button class="primary" onclick={()=>open()}>+ Nueva ficha</button>{/if}
       {#if db.capture}<span class="badge">Colección de ejemplo</span>{:else if db.settings.offline}<span class="badge">Modo local</span>{/if}
       {#if !malType(page)}<button class="secondary" onclick={()=>page==='game'?changePanel('connect'):open()}><span class="icon">{@html svg(page==='game'?'link':'plus')}</span>{page==='game'?'Bibliotecas':'Agregar título'}</button>{/if}
@@ -628,6 +649,7 @@
      {#if listType(page)}<select aria-label="Filtrar por lista" bind:value={listId}><option value="">Todas las listas</option>{#each db.lists as list}<option value={list.id}>{list.name}</option>{/each}</select><button onclick={()=>{listName='';modal='list';}}>+ Nueva lista</button>{#if listId}<button onclick={editList}>Editar lista</button>{/if}{/if}
     </div>
     {#if page==='game'&&filter==='installed'}<button class="text" disabled={!!busy} onclick={refreshInstalled}>Actualizar instalaciones</button>{/if}
+    {#if page==='book'&&query.trim().length>1}<button class="text" onclick={()=>remote('googlebooks')}>Buscar en Google Books</button>{/if}
     {#if ['movie','series'].includes(page)&&query.trim().length>1}<div class="actions"><button class="text" onclick={()=>remote(page==='movie'?'omdb':'tvmaze')}>Buscar en {page==='movie'?'OMDb':'TVmaze'}</button><button class="text" onclick={()=>open()}>Crear ficha manual</button></div>{/if}
     {#if malType(page)&&db.account}<small>Última sincronización · {date((page==='anime'?db.lastSync:db.lastManga)?.at)}</small>{/if}
     {#if malType(page)&&db.queued?.[page]}<p class="muted">{db.queued[page]} cambios pendientes de sincronizar</p>{/if}
@@ -951,6 +973,7 @@
     {#if db.settings.hiddenTabs?.length}<button class="text" disabled={!!busy} onclick={()=>setting({hiddenTabs:[]})}>Mostrar todas</button>{/if}
    </section>
    {:else if settingsSection==='libraries'}
+   <Imports {call} {run} {load} {busy} offline={db.settings.offline} linux={db.linux}/>
    <section class="panel">
     <div class="panel-head"><span class="tile">{@html svg('link')}</span><div><h2>Bibliotecas</h2><p>Importa tus listas y tus juegos.</p></div></div>
     <div class="actions"><button class="primary" onclick={()=>changePanel('connect')}>Asistente de conexión</button>

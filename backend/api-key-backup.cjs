@@ -2,7 +2,7 @@ const { randomBytes, scrypt, createCipheriv, createDecipheriv } = require('node:
 const { promisify } = require('node:util');
 
 const derive = promisify(scrypt);
-const API_KEYS = Object.freeze(['tmdb','omdb','malClient','malSecret','igdbClient','igdbSecret']);
+const API_KEYS = Object.freeze(['tmdb','omdb','malClient','malSecret','igdbClient','igdbSecret','googlebooks']);
 const API_BACKUP_LIMIT = 96 * 1024;
 const FORMAT = 'vitrio-api-keys';
 const VERSION = 1;
