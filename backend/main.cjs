@@ -15,6 +15,9 @@ const { searchComparison } = require('./price-comparison.cjs');
 const { findSteamInstalls, steamRoots } = require('./steam-installs.cjs');
 const { API_KEYS, API_BACKUP_LIMIT, validateBackupPassword, collectApiKeys, encryptApiKeys, decryptApiKeys, applyApiKeys } = require('./api-key-backup.cjs');
 
+const {compress,decode,validateSize,recycle}=require('./recovery.cjs');
+const {record,advance}=require('./activity.cjs');
+const {summary}=require('./catalog.cjs');
 const capture = process.argv.includes('--capture') && !app.isPackaged;
 const smoke = process.argv.includes('--check-startup');
 protocol.registerSchemesAsPrivileged([{ scheme, privileges:{ standard:true, secure:true, supportFetchAPI:true } }]);
@@ -53,14 +56,19 @@ async function migrateSteam() {
   require('./artwork.cjs').recoverSteamIds(store,ids);
 }
 
-async function checkpoint() {
+async function checkpoint(force=false) {
+  if(smoke||capture)return;
   const directory = path.join(app.getPath('userData'),'backups');
   await fsp.mkdir(directory,{recursive:true});
   const name = 'vitrio-'+new Date().toISOString().slice(0,10)+'.json';
   const files = (await fsp.readdir(directory)).filter(file=>/^vitrio-\d{4}-\d{2}-\d{2}\.json$/.test(file)).sort();
-  if (!files.includes(name) && store.db.prepare('SELECT 1 FROM library LIMIT 1').get()) {
-    await atomicWrite(path.join(directory,name),JSON.stringify(store.backup()));
-    for (const file of files.slice(0,Math.max(0,files.length-6))) await fsp.unlink(path.join(directory,file));
+  if (force || (!files.includes(name) && store.db.prepare('SELECT 1 FROM library LIMIT 1').get())) {
+    const file=force?'manual-'+Date.now()+'.vitrio':name;
+    const items=await require('./backup-worker.cjs').writeBackup({
+      source:path.join(app.getPath('userData'),'library.sqlite'),file:path.join(directory,file),compressed:force
+    });
+    store.put('config','lastBackup',{at:Date.now(),file,items});
+    if(!force)for (const file of files.slice(0,Math.max(0,files.length-(store.settings().retention||7)+1))) await fsp.unlink(path.join(directory,file));
   }
 }
 let linkedInstalls = new Set();
@@ -109,30 +117,46 @@ function openExternal(value) {
   return shell.openExternal(url.href);
 }
 
-function snapshot() {
+let backupError='';
+const validPaths=new Set();
+async function scanLinks(){
+  const links=store.db.prepare("SELECT data FROM config WHERE id GLOB 'launch:*'").all().map(row=>JSON.parse(row.data)).filter(link=>link.file);
+  const paths=new Set();
+  for(let i=0;i<links.length;i+=12)await Promise.all(links.slice(i,i+12).map(async link=>{
+    if((await fsp.stat(link.file).catch(()=>null))?.isFile())paths.add(link.file);
+  }));
+  if(installsChanged(validPaths,paths)){validPaths.clear();paths.forEach(file=>validPaths.add(file));libraryChanged();}
+}
+function snapshot({type,page}={}) {
+  const paged=type&&Number.isSafeInteger(page)&&store.db.prepare('SELECT 1 FROM cards WHERE type=? LIMIT 1 OFFSET 300').get(type)
+    ?store.catalog.browse(type,page):null;
   const paths = new Map(store.db.prepare("SELECT id,data FROM config WHERE id GLOB 'launch:*'").all()
     .map(row=>[row.id.slice(7),JSON.parse(row.data)]));
   const cachedArt = new Map(store.db.prepare("SELECT id,data FROM config WHERE id GLOB 'online-cover:game:*'").all()
     .map(row=>[row.id.slice('online-cover:'.length),coverName(JSON.parse(row.data).file)]));
-  const pending = store.all('pending').filter((entry) => entry.account === api.account()?.id);
+  const account=api.account();
+  const pending = store.all('pending').filter((entry) => entry.account === account?.id);
   return {
-    items:store.all('library').map((item) => {
+    backupError,interrupted:store.db.prepare("SELECT data FROM config WHERE id GLOB 'session:*'").all().map(r=>JSON.parse(r.data)).filter(s=>!desktop.sessions.has(s.id)),
+    pagination:paged?{total:paged.total,position:paged.position,franchises:paged.franchises,shops:paged.shops}:null,
+    items:(paged?.items??store.catalog.cards(type)).map((item) => {
       const link = paths.get(item.id);
       if (link?.type===item.type) item.linkedFile = link.kind ? link.kind+' · '+link.target : path.basename(link.file);
       if (item.type !== 'game') return item;
       item.cachedArt = cachedArt.get(item.id);
       item.running = desktop.sessions.has(item.id);
+      item.started=desktop.sessions.get(item.id);
       const steam = steamInstalls.has(item.steamId);
       const copies = item.copies.map((copy) => ({
         ...copy, installed:!copy.missing && (copy.source === 'Steam' && item.steamId ? steam : linkedInstalls.has(copy.id)),
       }));
       const installedSources = copies.filter((copy) => copy.installed).map((copy) => copy.source);
-      if (link?.file && item.linkedFile && fs.existsSync(link.file)) installedSources.push('Local');
+      if (link?.file && item.linkedFile && validPaths.has(link.file)) installedSources.push('Local');
       if (steam && !installedSources.includes('Steam')) installedSources.push('Steam');
       return { ...item, copies, installedSources };
     }), lists:store.all('lists'), settings:store.settings(),
-    account:api.account(), configured:api.credentials(), redirect:MAL_REDIRECT,
-    api:api.status(), playnite:store.get('config','lastPlaynite'), lastSync:store.get('config','malSync'),
+    account, configured:api.credentials(), redirect:MAL_REDIRECT,
+    api:api.status(), playnite:store.get('config','lastPlaynite'), lastSync:store.get('config','malSync'),lastManga:store.get('config','malSync:manga'),
     heronite:store.get('config','lastHeronite'), gameLibrarySource:gameLibrary.source(), capture, linux:process.platform==='linux', windows:process.platform==='win32', version:app.getVersion(),
     conflicts:pending.filter((entry) => entry.conflict),
     queued:Object.fromEntries(['anime','manga'].map((type) => [type,pending.filter((entry) => entry.id.startsWith(type + ':mal:')).length])),
@@ -196,7 +220,7 @@ function refreshSteamInstalls() {
   return steamScan;
 }
 function refreshGameInstalls() {
-  return Promise.all([gameLibrary.refresh(),refreshSteamInstalls()]);
+  return Promise.all([gameLibrary.refresh(),refreshSteamInstalls(),scanLinks()]);
 }
 async function importGameFile(filename, provider, isCurrent) {
   const text = (await readFile(filename)).toString('utf8').replace(/^\uFEFF/,'');
@@ -282,10 +306,23 @@ function seriesSource({id, provider, externalId}) {
 }
 const handlers = {
   snapshot,
+  'session-edit':({id,at,minutes})=>store.transaction(()=>{
+    const item=store.get('library',id);
+    const session=item?.history?.find(row=>row.at===at);
+    if(item?.type!=='game'||!session||!Number.isInteger(minutes)||minutes<0||minutes>100000)throw Error('Sesión inválida.');
+    item.playMinutes=Math.max(0,item.playMinutes-session.minutes+minutes);
+    session.minutes=minutes;
+    return store.saveItem(item,false);
+  }),
+  'item-detail':id=>store.get('library',id),
+  'catalog-page':({ids,offset})=>store.catalog.page(ids,offset).map(({id,description,gameInfo,notes})=>({id,description:description||gameInfo?.summary||notes||''})),
+  'activity':({from,to})=>store.catalog.activity(from,to),
+  'advance':id=>store.transaction(()=>summary(advance(store,api,id))),
   'favorite-set': ({ id, value }) => {
     const item = store.get('library',id);
     if (item?.type !== 'game' || typeof value !== 'boolean') throw Error('Juego o favorito inválido.');
-    return store.saveItem({...item,favorite:value,favoriteOverride:value});
+    const result=store.saveItem({...item,favorite:value,favoriteOverride:value});
+    return {favorite:result.favorite,favoriteOverride:result.favoriteOverride};
   },
   'mal-review':type=>api.review(type),
   'backups-open':async ()=>{
@@ -301,16 +338,20 @@ const handlers = {
       for (const field of ['favorite','archived','franchise']) if (Object.hasOwn(patch,field)) changes[field]=patch[field];
       if (patch.tag) changes.tags=[...(item.tags||[]),patch.tag];
       if (patch.status) changes.status=patch.status;
-      const saved=store.saveItem({...item,...changes,touched:Date.now()});
+      const saved=store.saveItem(record({...item,...changes},item));
       if (patch.status) api.saveProgress(saved,item);
     }
   }),
   'item-save': (input) => store.transaction(() => {
     input.touched=Date.now();
-    const previous = input.id && store.get('library',input.id);
-    const field={anime:'watched',book:'pagesRead',manga:'chaptersRead'}[input.type];
-    if (field && input[field]>(previous?.[field]||0)) {
-      input.history=[...(previous?.history||[]),{at:Date.now(),units:input[field]-(previous?.[field]||0)}];
+    const itemId=input.provider&&input.provider!=='manual'&&input.externalId?[input.type,input.provider,input.externalId].join(':'):input.id;
+    const previous = itemId && store.get('library',itemId);
+    if(previous&&input.type==='game'&&input.targetPrice===previous.targetPrice)input.targetCurrency=previous.targetCurrency;
+    else if(input.type==='game')input.targetCurrency=store.settings().currency;
+    if(input.summaryOnly)throw Error('Vuelve a abrir la ficha para editarla.');
+    input=record(input,previous);
+    if(previous?.type==='game'){
+      for(const key of ['sessions','lastPlayed','playMinutes'])input[key]=previous[key];
     }
     if (previous?.type==='game' && previous.steamId!==input.steamId) store.remove('config','online-cover:'+input.id);
     const item = store.saveItem(input);
@@ -319,30 +360,16 @@ const handlers = {
   }),
   'trash-list':()=>store.db.prepare("SELECT id,data FROM config WHERE id GLOB 'trash:*'").all().map(row=>{
     const {item,at}=JSON.parse(row.data);
-    return {id:row.id,title:item.title,type:item.type,at};
+    return {id:row.id,title:item.title,type:item.type,at,executable:item.type==='game'&&!!JSON.parse(row.data).link};
   }).sort((a,b)=>b.at-a.at),
-  'trash-recover':key=>store.transaction(()=>{
-    if(typeof key!=='string'||!key.startsWith('trash:'))throw Error('Registro inválido.');
-    const data=store.get('config',key);
-    if (!data || store.get('library',data.item.id)) throw Error('La ficha ya existe o la copia no está disponible.');
-    store.saveItem(data.item,false);
-    for (const id of data.lists) {
-      const list=store.get('lists',id);
-      if(list)store.saveList({...list,items:[...list.items,data.item.id]});
-    }
-    store.remove('config',key);
-  }),
+  'trash-recover':async({key,link})=>{
+    store.transaction(()=>recycle(store).recover(key,link===true));
+    await scanLinks();
+  },
   'trash-empty':()=>store.db.exec("DELETE FROM config WHERE id GLOB 'trash:*'"),
-  'item-delete': (id) => store.transaction(() => {
-    const item=store.get('library',id);
-    if(item)store.put('config','trash:'+id,{item,at:Date.now(),lists:store.all('lists').filter(list=>list.items.includes(id)).map(list=>list.id)});
-    store.remove('library', id);
-    store.remove('pending', id);
-    store.remove('config','launch:' + id);
-    store.remove('config','online-cover:' + id);
-    for (const list of store.all('lists')) {
-      if (list.items.includes(id)) store.saveList({ ...list, items:list.items.filter((itemId) => itemId !== id) });
-    }
+  'item-delete':id=>store.transaction(()=>{
+    if(store.get('config','session:'+id))throw Error('Finaliza la sesión antes de borrar la ficha.');
+    recycle(store).discard(id);
   }),
   'list-save': (input) => store.saveList(input),
   'list-delete': (id) => store.remove('lists',id),
@@ -357,7 +384,7 @@ const handlers = {
   authorize: () => api.authorization(),
   disconnect: () => api.disconnect(),
   'mal-sync': ({force,type,repair} = {}) => api.sync(force === true,type,repair===true),
-  'conflict-resolve': ({id,choice}) => api.resolveConflict(id,choice),
+  'conflict-resolve': ({id,choice,field}) => store.transaction(()=>api.resolveConflict(id,choice,field)),
   search: ({type, query, provider}) => api.search(type,query,provider),
   seasons: (input) => api.seasons(seriesSource(input)),
   episodes: (input) => api.episodes(seriesSource(input),input.season),
@@ -367,6 +394,7 @@ const handlers = {
     if (item?.type !== 'game') throw Error('Juego inválido.');
     return api.gameDetails(item.title);
   },
+  'price-history':input=>require('./prices.cjs').prices(store,input),
   'price-comparison': (input) => searchComparison(api,input),
   'price-offers': async (id) => {
     const details = await api.gameSearch.offers(id);
@@ -432,7 +460,10 @@ const handlers = {
     setLinkedInstalls(new Set());
   },
   'game-installs-refresh': refreshGameInstalls,
-  'category-clear': ({category} = {}) => {
+  'category-clear': async ({category} = {}) => {
+    categoryScope(category);
+    if(category==='game'&&desktop.sessions.size)throw Error('Finaliza las sesiones antes de borrar.');
+    await checkpoint(true);
     if (api.isSyncing(category)) throw Error('Espera a que termine la sincronización de esta sección.');
     const count = store.clearCategory(category);
     if (category === 'game') {
@@ -450,27 +481,46 @@ const handlers = {
     store.transaction(() => imported.forEach(store.saveItem));
     return imported.length;
   },
-  'backup-import': async ({category} = {}) => {
+  'backup-import': async ({category,mode='merge'} = {}) => {
     const scope = categoryScope(category);
-    const file = await chooseFile('Respaldo Vitrio',['json']);
-    if (!file) return null;
-    return store.restore(JSON.parse((await readFile(file,256)).toString('utf8').replace(/^\uFEFF/,'')),scope);
+    const file=await chooseFile('Respaldo Vitrio',['json','vitrio']);
+    if(!file)return null;
+    const data=await decode(await readFile(file,512));
+    const preview=openStore(':memory:');
+    let check,existing;
+    try{
+      check=preview.restore(data,scope);
+      existing=preview.catalog.cards().filter(row=>store.get('library',row.id)).length;
+    } finally {preview.db.close();}
+    const target=scope||data.category;
+    if(mode==='replace'&&!target)throw Error('Selecciona una categoría para reemplazar.');
+    const confirmation=await dialog.showMessageBox(win,{type:'question',buttons:['Cancelar','Restaurar'],defaultId:0,cancelId:0,
+      message:'Revisar restauración · '+(target||'Todas las categorías'),
+      detail:(check.items-existing)+' nuevas · '+existing+' existentes · '+check.lists+' listas. '+
+      ({merge:'Se actualizarán las fichas coincidentes.',missing:'Se conservarán las fichas existentes.',replace:'Se borrará la categoría actual y su papelera antes de importar.'})[mode]});
+    if(!confirmation.response)return null;
+    await checkpoint(true);
+    if(desktop.sessions.size||api.isSyncing('anime')||api.isSyncing('manga'))throw Error('Termina las sesiones y la sincronización antes de restaurar.');
+    const result=store.restore(data,scope,mode);
+    if(mode==='replace'&&target==='game'){gameImportGeneration++;gameLibrary.stop();setLinkedInstalls(new Set());}
+    return result;
   },
   export: async ({format,category,listId,posters,remote}) => {
-    if (!['json','html'].includes(format)) throw Error('Formato inválido.');
+    if (!['json','html','vitrio'].includes(format)) throw Error('Formato inválido.');
     const scope = categoryScope(category);
-    const filename = format === 'json' ? 'vitrio-respaldo' : 'vitrio-coleccion';
+    const filename = format !== 'html' ? 'vitrio-respaldo' : 'vitrio-coleccion';
     const save = await dialog.showSaveDialog(win,{ defaultPath:[filename,scope].filter(Boolean).join('-') + '.' + format, filters:[{name:format.toUpperCase(),extensions:[format]}] });
     if (save.canceled || !save.filePath) return null;
     const backup = store.backup(scope);
-    if (format === 'json') {
+    if (format !== 'html') {
       if (posters) {
         const images=await catalogPosters(backup.library);
         for (const item of backup.library) {
           if (!item.customPoster && images.has(item.id)) item.customPoster=images.get(item.id);
         }
       }
-      await atomicWrite(save.filePath,JSON.stringify(backup));
+      const bytes=validateSize(backup);
+      await atomicWrite(save.filePath,format==='vitrio'?await compress(bytes):bytes);
     }
     else {
       const {entries} = catalogSelection(backup,listId);
@@ -668,7 +718,7 @@ async function createWindow(uiSession) {
       if (scope.value !== 'book' || !button('Exportar JSON') || !button('Exportar HTML')) throw Error('Falta exportación por categoría.');
       document.querySelector('.dialog button[aria-label="Cerrar"]').click();
       (await until(() => button('Restaurar JSON'),'Abre restauración')).click();
-      const restore = await until(() => document.querySelector('[role="dialog"] select'),'Selector de categoría al restaurar');
+      const restore = await until(() => document.querySelector('[role="dialog"] select[aria-label="Categoría a restaurar"]'),'Selector de categoría al restaurar');
       if (![...restore.options].some((option) => option.value === 'series')) throw Error('Falta restauración por categoría.');
       document.querySelector('.dialog button[aria-label="Cerrar"]').click();
       fill(document.querySelector('[aria-label="Categoría a eliminar"]'),'movie','change');
@@ -711,16 +761,19 @@ if (smoke) setTimeout(() => app.exit(1),25000).unref();
 app.whenReady().then(async () => {
   const dir = app.getPath('userData');
   const uiSession = session.fromPartition('vitrio-ui', { cache:false });
-  uiSession.protocol.handle(scheme, (request) => serveRenderer(rendererRoot, request, !smoke && !capture ? coversRoot : undefined));
+  uiSession.protocol.handle(scheme, (request) => serveRenderer(rendererRoot, request, !smoke && !capture ? coversRoot : undefined,id=>store.get('library',id)));
   store = openStore(capture || smoke ? ':memory:' : path.join(dir,'library.sqlite'));
   secrets = credentials(dir);
   api = createApi(store,secrets,openExternal);
   desktop = require('./desktop.cjs').desktopActions({store,dialog,shell,window:()=>win,notify:libraryChanged});
-  Object.assign(handlers,desktop.handlers);
+  const bindFile=desktop.handlers['bind-file'];
+  desktop.handlers['bind-file']=async input=>{const result=await bindFile(input);await scanLinks();return result;};
+  Object.assign(handlers,desktop.handlers,require('./maintenance.cjs').maintenance({
+    store,root:coversRoot,sessions:desktop.sessions,backup:async()=>{await checkpoint(true);backupError='';}
+  }));
   app.once('before-quit',desktop.close);
   if (!capture && !smoke) {
-    if (store.settings().autoBackup!==false) await checkpoint().catch(console.error);
-    await migrateSteam().catch(console.error);
+    void scanLinks().catch(console.error);
   }
   const coverSettings = {
     store, directory:coversRoot, findSteamId:api.gameSearch.coverSteamId,
@@ -786,7 +839,10 @@ app.whenReady().then(async () => {
   gameLibrary.start();
   await createWindow(uiSession);
   if (smoke) app.exit(0);
-  else void refreshGameInstalls();
+  else if(!capture){
+    if(store.settings().autoBackup!==false)void checkpoint().catch(e=>{backupError=e.message;libraryChanged();});
+    void migrateSteam().then(()=>refreshGameInstalls()).catch(console.error);
+  }
 }).catch((error) => {
   if (closing) return;
   if (capture || smoke) console.error(error);

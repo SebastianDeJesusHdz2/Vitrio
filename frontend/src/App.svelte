@@ -1,4 +1,9 @@
 <script>
+ import PriceHistory from './PriceHistory.svelte';
+ import Collections from './Collections.svelte';
+ import Maintenance from './Maintenance.svelte';
+ import Annual from './Annual.svelte';
+ import {compile,normalize,searchable,percent} from './search.mjs';
  import {watchController} from './gamepad.mjs';
  import {onMount,tick} from 'svelte';
  import {icons} from './icons.js';
@@ -14,7 +19,7 @@
  const providers={mal:'MyAnimeList',tmdb:'TMDB',omdb:'OMDb',tvmaze:'TVmaze',prices:'SuperDuperBundle',cheapshark:'CheapShark',exchange:'Frankfurter',igdb:'IGDB',openlibrary:'Open Library'};
  const keys=[['malClient','MyAnimeList · ID de cliente','Client ID','https://myanimelist.net/apiconfig'],['malSecret','MyAnimeList · Secreto de cliente','Client Secret','https://myanimelist.net/apiconfig'],['tmdb','TMDB','Token de lectura','https://www.themoviedb.org/settings/api'],['omdb','OMDb','Clave de OMDb','https://www.omdbapi.com/apikey.aspx'],['igdbClient','IGDB · ID de cliente','Client ID de Twitch','https://dev.twitch.tv/console/apps'],['igdbSecret','IGDB · Secreto de cliente','Client Secret de Twitch','https://dev.twitch.tv/console/apps']];
  const colors=[['mint','Menta','#a4ebbc'],['orchid','Orquídea','#c5afff'],['amber','Ámbar','#f0c77a'],['ocean','Océano','#8acff1'],['rose','Rosa arcilla','#f0aeb1'],['slate','Azul tinta','#aabefb'],['coral','Coral','#ffa88a'],['lime','Lima','#cee78b'],['teal','Turquesa','#77e2d6'],['ruby','Rubí','#fb9fb3'],['copper','Cobre','#eaba94'],['lavender','Lavanda','#dfb8ee'],['olive','Verde oliva','#c5d187'],['fuchsia','Fucsia','#ff9fd9'],['electric','Azul eléctrico','#a0baff']];
- const settingsTabs=[['appearance','Apariencia','palette'],['libraries','Bibliotecas','link'],['prices','Precios','tag'],['apis','APIs','key'],['collection','Exportación y respaldo','export']];
+ const settingsTabs=[['appearance','Apariencia','palette'],['maintenance','Mantenimiento','settings'],['libraries','Bibliotecas','link'],['prices','Precios','tag'],['apis','APIs','key'],['collection','Exportación y respaldo','export']];
  const currencies=[['MXN','Peso mexicano'],['USD','Dólar estadounidense'],['EUR','Euro']];
  let db=$state({items:[],lists:[],settings:{theme:'dark',accent:'mint',frame:'glow',currency:'MXN'},configured:{},conflicts:[],api:{}});
  let page=$state('game'),query=$state(''),filter=$state(''),listId=$state('');
@@ -33,7 +38,7 @@
  let coverRunning=0;
  const work=[];
  function drain(){
-  while(coverRunning<5&&work.length){
+  while(coverRunning<(db.settings.coverLimit||4)&&work.length){
    const item=work.shift();
    coverRunning++;
    loadCover(item).finally(()=>{coverRunning--;drain();});
@@ -56,14 +61,9 @@
  const section=$derived(nav.find(([id])=>id===page));
  const visibleNav=$derived(nav.filter(([id])=>!db.settings.hiddenTabs?.includes(id)));
  const items=$derived(db.items.filter(item=>item.type===page));
- const shops=$derived([...new Set(['Steam','Epic Games','GOG','Xbox','itch.io',...items.flatMap(x=>[...x.copies.map(c=>c.source),...(x.installedSources||[])])])].filter(Boolean));
- const normalize=value=>String(value||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
- const index=$derived(new Map(db.items.map(item=>[item.id,normalize([item.title,item.externalId,...(item.aliases||[]),item.franchise,...(item.tags||[]),...(item.authors||[]),item.isbn].join(' '))])));
- function matches(item,words){
-  const text=index.get(item.id)||'';
-  return words.every(word=>text.includes(word));
- }
- const words=$derived(normalize(query).split(' '));
+ const shops=$derived([...new Set(['Steam','Epic Games','GOG','Xbox','itch.io',...(db.pagination?.shops||[]),...items.flatMap(x=>[...x.copies.map(c=>c.source),...(x.installedSources||[])])])].filter(Boolean));
+ const index=$derived(new Map(db.items.map(item=>[item.id,searchable(item)])));
+ const searchTest=$derived(compile(query)), globalTest=$derived(compile(globalQuery));
  const memberIds=$derived(new Set(db.lists.find(list=>list.id===listId)?.items||[]));
  const duplicates=$derived.by(()=>{
   const seen=new Set(), repeated=new Set();
@@ -85,7 +85,24 @@
    targetId='';await load();
   });
  }
- const monthHistory=$derived(activeItems.flatMap(item=>(item.history||[]).filter(entry=>new Date(entry.at).toLocaleDateString('sv-SE').startsWith(calendarMonth||'!')).map(entry=>({...entry,title:item.title,type:item.type}))).sort((a,b)=>b.at-a.at));
+ let restoreMode=$state('merge'), monthLimit=$state(40), history=$state.raw([]),sessionMinutes=$state({});
+ const preferences=new Map();
+ const blocks=['Continuar','Actividad reciente','Favoritos','Listos para jugar','Próximos estrenos','Préstamos','Lista de deseos'];
+ const monthHistory=$derived.by(()=>{
+  const entries=new Map(activeItems.map(x=>[x.id,x]));
+  return history.filter(row=>entries.has(row.id)).map(row=>({...row,title:entries.get(row.id).title,type:entries.get(row.id).type}));
+ });
+ $effect(()=>{
+  if(page!=='stats'||!calendarMonth)return;
+  const [year,month]=calendarMonth.split('-').map(Number);
+  const revision=db.items;
+  monthLimit=40;
+  let current=true;
+  call('activity',{from:+new Date(year,month-1,1),to:+new Date(year,month,1)}).then(rows=>{
+    if(current&&revision===db.items)history=rows;
+  }).catch(e=>toast(e.message,true));
+  return ()=>current=false;
+ });
  let report=$state(null), review=$state(null), pendingCount=$state(0), stopping=$state(false);
  let panel=$state(''), globalQuery=$state(''), focusMode=$state(false);
  let calendarMonth=$state(new Date().toLocaleDateString('sv-SE').slice(0,7));
@@ -93,7 +110,7 @@
  const collator=new Intl.Collator('es',{numeric:true,sensitivity:'base'});
  const byTitle=(a,b)=>collator.compare(a.title,b.title);
  const filtered=$derived.by(()=>{
-  const rows=items.filter(x=>matches(x,words) &&
+  const rows=items.filter(x=>searchTest(x,index.get(x.id)) &&
    (!!x.archived===(smart==='archive')) &&
    (!filter||(filter==='favorites'?x.favorite:filter==='installed'?x.installedSources?.some(source=>!shop||source===shop):x.status===filter)) &&
    (!shop||page!=='game'||x.copies.some(c=>c.source===shop&&!c.missing)||x.installedSources?.includes(shop)) &&
@@ -105,7 +122,13 @@
     sort==='title'?byTitle(a,b):(b[sort]||0)-(a[sort]||0)||byTitle(a,b));
  });
  const shown=$derived(filtered);
- const currentPage=$derived(Math.min(offset,Math.max(0,Math.ceil(shown.length/pageSize)-1)));
+ const totalRows=$derived(db.pagination?.total??shown.length);
+ const currentPage=$derived(db.pagination?.position??Math.min(offset,Math.max(0,Math.ceil(totalRows/pageSize)-1)));
+ const simpleView=$derived(!!section&&!filter&&!shop&&!smart&&!query&&!group&&!listId&&!picking&&sort==='title'&&!result&&panel!=='search');
+ $effect(()=>{
+   if(scope===page&&db.pagination&&(!simpleView||db.pagination.position!==offset))
+     void load().catch(e=>toast(e.message,true));
+ });
  const grouped=$derived.by(()=>{
   const groups=new Map();
   for(const item of shown){
@@ -116,10 +139,20 @@
   }
   return [...groups.entries()].sort(([a],[b])=>byTitle({title:a},{title:b}));
  });
- const slice=$derived(shown.slice(currentPage*pageSize,(currentPage+1)*pageSize));
+ const slice=$derived(db.pagination?shown:shown.slice(currentPage*pageSize,(currentPage+1)*pageSize));
+ let details=$state.raw({});
+ $effect(()=>{
+   if(view!=='detail'||!section)return;
+   const ids=shown.map(row=>row.id);
+   let live=true;
+   call('catalog-page',{ids,offset:db.pagination?0:currentPage*pageSize}).then(rows=>{
+     if(live)details=Object.fromEntries(rows.map(row=>[row.id,row.description]));
+   }).catch(e=>toast(e.message,true));
+   return ()=>live=false;
+ });
  const activeItems=$derived(db.items.filter(item=>!item.archived&&!db.settings.hiddenTabs?.includes(item.type)));
  const recent=$derived([...activeItems].filter(x=>x.touched).sort((a,b)=>b.touched-a.touched).slice(0,12));
- const franchises=$derived([...new Set(items.map(x=>x.franchise).filter(Boolean))].sort(collator.compare));
+ const franchises=$derived(db.pagination?.franchises||[...new Set(items.map(x=>x.franchise).filter(Boolean))].sort(collator.compare));
  const monthItems=$derived(activeItems.filter(x=>x.releaseDate?.startsWith(calendarMonth||'!')).sort((a,b)=>a.releaseDate.localeCompare(b.releaseDate)));
  function pageTo(n){
   offset=n;
@@ -128,6 +161,7 @@
  function changePanel(name){
   if(name==='covers')report=null;
   globalQuery='';panel=name;
+  if(name==='search'&&scope)void load(true).catch(e=>toast(e.message,true));
   if(name==='trash')run('Consultando papelera',async()=>trash=await call('trash-list'));
   if(name==='covers')run('Revisando imágenes',async()=>report=await call('cover-report'));
  }
@@ -140,7 +174,7 @@
  function bulk(patch){
   run('Actualizando selección',async()=>{
    await call('bulk-edit',{ids:$state.snapshot(selected),patch});
-   selected=[];picking=false;bulkText='';await load();
+   selected=[];picking=false;bulkText='';await load();if(patch.status)schedule(page);
   });
  }
  function bindFile(item,remove=false){
@@ -150,7 +184,14 @@
    await load();
   });
  }
+ let now=$state(Date.now());
+ onMount(()=>{const clock=setInterval(()=>now=Date.now(),30000);return ()=>clearInterval(clock);});
  function play(item,steam=false){
+  if(!item.running&&!steam){
+   if(item.preferredLauncher==='steam'&&item.steamId)steam=true;
+   if(item.preferredLauncher==='playnite'&&db.windows&&playniteCopy(item))steam='playnite';
+   if(item.preferredLauncher==='local'&&!item.linkedFile)return bindFile(item);
+  }
   if(!steam&&!item.running&&!item.linkedFile&&!item.steamId){
    if(playniteCopy(item)&&db.windows)steam='playnite';
    else return bindFile(item);
@@ -158,18 +199,22 @@
   run('Actualizando sesión',async()=>{
    await call('play-game',{id:item.id,steam});
    await load();
-   if(edit?.id===item.id) edit.running=db.items.find(x=>x.id===item.id)?.running;
+   if(edit?.id===item.id){const current=db.items.find(x=>x.id===item.id);Object.assign(edit,{running:current?.running,started:current?.started});}
    if(!item.running&&(steam||!item.linkedFile))toast('Lanzador abierto. Pulsa Finalizar al terminar para registrar el tiempo.');
   });
  }
+ const syncTimers={};
+ function schedule(type){
+  if(!malType(type)||!db.account||db.settings.offline||db.settings.autoSync===false)return;
+  clearTimeout(syncTimers[type]);
+  syncTimers[type]=setTimeout(()=>{if(db.account&&!db.settings.offline&&db.settings.autoSync!==false)sync(false,false,type);},1200);
+ }
  function step(item){
-  const [field,total]=item.type==='anime'?['watched','total']:item.type==='book'?['pagesRead','totalPages']:['chaptersRead','totalChapters'];
-  const value=(item[field]||0)+1;
-  if(item[total]&&value>item[total])return;
   run('Registrando avance',async()=>{
-   const saved=await call('item-save',{...$state.snapshot(item),[field]:value,status:value===item[total]?'finished':'watching'});
-   db.items=db.items.map(row=>row.id===saved.id?saved:row);
-   if(db.account && malType(item.type)) await load();
+   const saved=await call('advance',item.id);
+   const row=db.items.find(x=>x.id===item.id);
+   if(row)Object.assign(row,saved);
+   if(db.account&&malType(saved.type)){await load();schedule(saved.type);}
   });
  }
  function inspectMal(){
@@ -216,7 +261,7 @@
  const money=(value,unit='USD')=>new Intl.NumberFormat('es-MX',{style:'currency',currency:/^[A-Z]{3}$/.test(unit)?unit:'USD',currencyDisplay:'code'}).format(Number(value));
  const posterUrl=value=>value&&/^[a-f0-9]{32}-\d+-\d+\.jpg$/i.test(value)?'vitrio://app/covers/'+value:value;
  const posterSrc=item=>{
-  const personal=item.poster&&(!db.settings.offline||item.poster.startsWith('data:'))?item.poster:'';
+  const personal=item.poster&&(!db.settings.offline||item.poster.startsWith('data:')||item.poster.startsWith('vitrio:'))?item.poster:'';
   return [item.customPoster,personal,...(item.copies||[]).filter(copy=>!copy.missing).map(copy=>copy.cover),learnedCovers[item.id],item.cachedArt,!db.settings.offline&&item.gameInfo?.poster]
    .map(posterUrl).find(value=>value&&!brokenCovers[value]);
  };
@@ -265,19 +310,47 @@
   if(!response.ok) throw Error(response.error);
   return response.data;
  }
- async function load(){const serial=++loaded;const next=await call('snapshot');if(serial===loaded){db=next;if(serial===1)view=db.settings.view||'grid';if(db.settings.hiddenTabs?.includes(page))navigate(visibleNav[0]?.[0]||'settings');}}
+ let scope=$state(''),ready=false;
+ async function load(all=false){
+   const serial=++loaded;
+   const type=all||panel==='search'?'':listType(page)?page:'';
+   const next=await call('snapshot',{type,page:simpleView?offset:undefined});
+   if(serial!==loaded)return;
+   db=next;scope=type;
+   if(next.pagination)offset=next.pagination.position;
+   if(!ready){
+    ready=true;view=db.settings.view||'grid';
+    page=db.interrupted?.length?'home':db.settings.startPage||'game';
+    if(type&&page!==type)await load();
+    for(const kind of ['anime','manga'])if(db.queued?.[kind])schedule(kind);
+   }
+   if(db.settings.hiddenTabs?.includes(page))navigate(visibleNav[0]?.[0]||'settings');
+ }
  function toast(text,error=false){clearTimeout(timer);note=text;bad=error;timer=setTimeout(()=>note='',5000);}
- async function run(label,action,quiet=false){if(busy)return;busy=label;try{await action();}catch(e){if(!quiet)toast(e.message,true);}finally{busy='';}}
+ let queue=Promise.resolve();
+ function run(label,action,quiet=false){
+   queue=queue.then(async()=>{
+    busy=label;
+    try{await action();}catch(e){if(!quiet)toast(e.message,true);}
+    finally{busy='';}
+   });
+   return queue;
+ }
  function clearSearch(){offset=0;result=null;offerIndex=0;request++;}
  function resetQuery(){query='';clearSearch();searchInput?.focus();}
  function navigate(next){
-  offset=0;group='';smart='';selected=[];picking=false;sort='title';work.length=0;
-  page=next;query='';filter='';shop='';listId='';clearSearch();document.querySelector('main')?.scrollTo(0,0);if(malType(next)&&db.account&&!db.settings.offline&&db.settings.autoSync!==false)sync(false,false,next);}
+  if(section)preferences.set(page,{offset,group,smart,sort,filter,shop,listId,query,view});
+  selected=[];picking=false;work.length=0;
+  page=next;clearSearch();
+  ({offset=0,group='',smart='',sort='title',filter='',shop='',listId='',query='',view=db.settings.view||'grid'}=preferences.get(next)||{});
+  if(listId&&!db.lists.some(list=>list.id===listId))listId='';
+  if(ready&&(scope&&scope!==next||!scope&&listType(next)))void load().catch(e=>toast(e.message,true));
+  document.querySelector('main')?.scrollTo(0,0);if(malType(next)&&db.account&&!db.settings.offline&&db.settings.autoSync!==false)sync(false,false,next);}
  function openSettings(tab='appearance'){settingsSection=tab;navigate('settings');}
- function close(){edit=null;modal='';backupPassword='';confirmBackupPassword='';}
+ function close(){opening++;edit=null;restoreMode='merge';modal='';backupPassword='';confirmBackupPassword='';}
  onMount(()=>watchController(
-  ()=>page==='game'&&focusMode&&!panel&&!edit&&!modal&&!picking,
-  delta=>pageTo(Math.max(0,Math.min(currentPage+delta,Math.ceil(shown.length/pageSize)-1)))
+  ()=>page==='game'&&focusMode&&!panel&&!modal&&!picking,
+  delta=>pageTo(Math.max(0,Math.min(currentPage+delta,Math.ceil(totalRows/pageSize)-1)))
  ));
  onMount(()=>{
   load().then(async()=>{
@@ -293,13 +366,39 @@
    }
    await call('capture-exit');
   }).catch(e=>{console.error(e);toast(e.message,true);});
-  return window.vitrio?.onLibraryChange(()=>load().catch(e=>toast(e.message,true)));
+  const retry=()=>{for(const type of ['anime','manga'])if(db.queued?.[type])schedule(type);};
+  const interval=setInterval(retry,180000);
+  window.addEventListener('online',retry);
+  const unsubscribe=window.vitrio?.onLibraryChange(()=>load().catch(e=>toast(e.message,true)));
+  return ()=>{clearInterval(interval);window.removeEventListener('online',retry);unsubscribe?.();};
  });
- function setting(values){run('Guardando',async()=>{await call('settings-save',values);await load();if(values.currency&&result?.provider==='prices')void updateExchange(result.data);});}
- function open(value={}){
+ function setting(values){run('Guardando',async()=>{db.settings=await call('settings-save',$state.snapshot(values));if(db.settings.hiddenTabs?.includes(page))navigate('home');if(values.currency&&result?.provider==='prices')void updateExchange(result.data);});}
+ let opening=0,partNumber=$state(1),partFiles=$state({});
+ function partAction(action){
+   const id=edit.id,part=edit.type==='series'?season+'.'+episodeChoice:'0.'+partNumber;
+   run('Archivo local',async()=>{
+    if(action==='play')return call('open-part',{id,part});
+    await call('bind-file',{id,part,remove:action==='remove'});
+    if(edit?.id===id)partFiles=await call('media-parts',id);
+   });
+ }
+ async function open(value={}){
+  const serial=++opening;
+  if(value.summaryOnly){
+    try{
+      const detail=await call('item-detail',value.id);
+      if(serial!==opening)return;
+      if(!detail)throw Error('La ficha ya no existe.');
+      value={...value,...detail,summaryOnly:false};
+    }catch(e){toast(e.message,true);return;}
+  }
   targetId='';
-  edit={type:page,title:query.trim(),status:'pending',year:0,score:0,episodes:[],episodeCounts:{},episodeOmissions:[],manualSeasons:{},
+  edit={type:page,preferredLauncher:'auto',purchaseCurrency:db.settings.currency,title:query.trim(),status:'pending',year:0,score:0,episodes:[],episodeCounts:{},episodeOmissions:[],manualSeasons:{},
    authors:[],pagesRead:0,totalPages:0,chaptersRead:0,volumesRead:0,...value};
+  partNumber=(edit.type==='manga'?edit.volumesRead:edit.watched)||0;
+  partNumber++;
+  partFiles={};
+  if(edit.id&&['anime','series','manga'].includes(edit.type))call('media-parts',edit.id).then(files=>{if(opening===serial)partFiles=files;}).catch(e=>toast(e.message,true));
   season=seriesProgress(edit).lastSeason||1;
   seasonOptions=[];seasonEpisodes={};seriesError='';seriesLoading=false;episodeChoice=0;configuringSeasons=false;
   bookEditions=null;gameMatches=null;
@@ -314,11 +413,12 @@
   if(!exists&&page===saved.type&&(!malType(page)||!result)){
    query='';filter='';listId='';clearSearch();
   }
-  close();toast('Ficha guardada');await load();
+  close();toast('Ficha guardada');
+  if(db.pagination||saved.provider==='mal'||saved.type==='game')await load();
   if(saved.type==='game')queueCover(saved);
-  if(db.settings.autoSync!==false&&malType(saved.type)&&saved.provider==='mal'&&db.account&&!db.settings.offline)setTimeout(()=>sync(false,false,saved.type),350);
+  if(saved.provider==='mal')schedule(saved.type);
  });}
- function fav(item){run('Guardando',async()=>{await call('favorite-set',{id:item.id,value:!item.favorite});await load();});}
+ function fav(item){run('Guardando',async()=>{const row=db.items.find(x=>x.id===item.id);if(row){const saved=await call('favorite-set',{id:item.id,value:!row.favorite});row.favorite=saved.favorite;row.favoriteOverride=saved.favoriteOverride;}});}
  async function updateExchange(games){
   if(!games.some(game=>game.offers.some(offer=>offer.currency!==db.settings.currency)))return;
   try{exchange=await call('exchange-rates');}catch{/* Las ofertas siguen disponibles en su moneda original. */}
@@ -386,7 +486,7 @@
   if(await call('export',{format,category:collectionCategory,listId:exportList,posters:covers,remote:onlineCovers})){close();toast('Colección guardada');}
  });}
  function restoreBackup(){run('Restaurando',async()=>{
-  const restored=await call('backup-import',{category:collectionCategory});
+  const restored=await call('backup-import',{category:collectionCategory,mode:restoreMode});
   if(restored===null)return;
   close();await load();toast(restored.items+' títulos restaurados');
  });}
@@ -482,7 +582,7 @@
 </script>
 
 <svelte:window onkeydown={keyboard}/>
-<div class="shell" class:focusMode class:compactNav={db.settings.compactNav} data-theme={db.settings.theme} data-accent={db.settings.accent} data-frame={db.settings.frame} data-surface={db.settings.surface}>
+<div class="shell" class:focusMode class:reduced={db.settings.reduceMotion} class:contrast={db.settings.contrast} style:--cardWidth={(db.settings.cardWidth||166)+'px'} style:zoom={(db.settings.zoom||100)/100} class:compactNav={db.settings.compactNav} data-theme={db.settings.theme} data-accent={db.settings.accent} data-frame={db.settings.frame} data-surface={db.settings.surface}>
  <header class="topbar">
   <button class="brand" onclick={()=>navigate('home')}><span class="mark"><i></i><i></i><i></i></span><span>Vitrio</span></button>
   <button class="quickfind" title="Contraer o expandir barra lateral" onclick={()=>setting({compactNav:!db.settings.compactNav})}>{@html svg('menu')} <span>{db.settings.compactNav?'Expandir':'Contraer'}</span></button>
@@ -490,13 +590,17 @@
   <nav aria-label="Apartados">
    <button class:active={page==='home'} onclick={()=>navigate('home')}>{@html svg('home')} <span>Inicio</span></button>
    {#each visibleNav as [id,label]}<button class:active={page===id} aria-current={page===id?'page':undefined} title={label} onclick={()=>navigate(id)}><span class="icon">{@html svg(id)}</span><span>{label}</span></button>{/each}
+   <button class:active={page==='collections'} onclick={()=>navigate('collections')}><span>{@html svg('list')}</span>Colecciones</button>
    <button class:active={page==='calendar'} onclick={()=>navigate('calendar')}>{@html svg('calendar')} <span>Calendario</span></button>
    <button class:active={page==='stats'} onclick={()=>navigate('stats')}>{@html svg('stats')} <span>Estadísticas</span></button>
   </nav>
   <button class="settings-link" class:active={page==='settings'} aria-current={page==='settings'?'page':undefined} onclick={()=>openSettings()}><span class="icon">{@html svg('settings')}</span><span>Configuración</span></button>
  </header>
  <main>
-  {#if ['home','calendar','stats'].includes(page)}
+  {#if db.backupError}<p role="alert">Copia automática fallida · {db.backupError}</p>{/if}
+  {#if page==='collections'}
+   <Collections items={activeItems} rules={db.settings.rules||[]} save={rules=>setting({rules})} open={openFromHub}/>
+  {:else if ['home','calendar','stats'].includes(page)}
    {@render dashboard()}
   {:else if section}
    <div class="workspace">
@@ -525,9 +629,21 @@
     </div>
     {#if page==='game'&&filter==='installed'}<button class="text" disabled={!!busy} onclick={refreshInstalled}>Actualizar instalaciones</button>{/if}
     {#if ['movie','series'].includes(page)&&query.trim().length>1}<div class="actions"><button class="text" onclick={()=>remote(page==='movie'?'omdb':'tvmaze')}>Buscar en {page==='movie'?'OMDb':'TVmaze'}</button><button class="text" onclick={()=>open()}>Crear ficha manual</button></div>{/if}
+    {#if malType(page)&&db.account}<small>Última sincronización · {date((page==='anime'?db.lastSync:db.lastManga)?.at)}</small>{/if}
     {#if malType(page)&&db.queued?.[page]}<p class="muted">{db.queued[page]} cambios pendientes de sincronizar</p>{/if}
     {#if malType(page)&&db.conflicts.some(conflict=>conflict.id.startsWith(page+':mal:'))}
-     <section class="panel"><h2>Conflictos de sincronización</h2>{#each db.conflicts.filter(conflict=>conflict.id.startsWith(page+':mal:')) as conflict}<div class="row"><strong>{db.items.find(x=>x.id===conflict.id)?.title}</strong>{#each [['local','Conservar Vitrio'],['remote','Usar MyAnimeList']] as [choice,label]}<button class="small" onclick={()=>run('Resolviendo',async()=>{await call('conflict-resolve',{id:conflict.id,choice});await load();})}>{label}</button>{/each}</div>{/each}</section>
+     <section class="panel"><h2>Conflictos de sincronización</h2>
+      {#each db.conflicts.filter(c=>c.id.startsWith(page+':mal:')) as conflict}
+       {@const local=db.items.find(x=>x.id===conflict.id)}
+       <strong>{local?.title}</strong>
+       {#each conflict.conflict as field}
+        <div class="row"><span>{{watched:'Episodios',status:'Estado',volumesRead:'Volúmenes',chaptersRead:'Capítulos',score:'Calificación'}[field]}</span>
+        {#each [['local','Vitrio',local?.[field]],['remote','MyAnimeList',conflict.remote[field]]] as [choice,label,value]}
+         <button class="small" onclick={()=>run('Resolviendo',async()=>{await call('conflict-resolve',{id:conflict.id,choice,field});await load();schedule(local.type);})}>{label} · {states[value]||value}</button>
+        {/each}</div>
+       {/each}
+      {/each}
+     </section>
     {/if}
     {#if result}
      <section class="panel result"><div class="split"><div><h2>{result.provider==='prices'?'Comparación de precios':'Resultados de '+providers[result.provider]}</h2>{#if result.stale}<small>Resultado guardado · {date(result.saved)}</small>{/if}</div><button class="text" onclick={clearSearch}>Cerrar</button></div>
@@ -550,6 +666,7 @@
         {/each}
        </div>
        <div class="split price-head"><h3>{game.name}</h3><select aria-label="Moneda de precios" value={db.settings.currency} onchange={e=>setting({currency:e.currentTarget.value})}>{#each currencies as [code,label]}<option value={code}>{code} · {label}</option>{/each}</select></div>
+       <PriceHistory {game} items={items} {call} {money} currency={db.settings.currency} rates={exchange?.data.rates} stale={game.cheapSharkStale||result.sources.some(x=>x.status==='cached')}/>
        <p class="muted">Confirma la región, edición y total en la tienda.{exchange?.data.date?' Conversión de referencia del '+exchange.data.date+'.':''}</p>
        {#if game.cheapSharkStatus==='loading'}<p role="status">Consultando ofertas de CheapShark…</p>
        {:else if game.cheapSharkStatus==='unavailable'}<p>CheapShark no pudo cargar las ofertas de esta edición. <button class="text" onclick={()=>selectOffer(offerIndex)}>Reintentar</button></p>
@@ -579,7 +696,7 @@
     {/if}
     <div class="tools3">
      <select aria-label="Vista" bind:value={view} onchange={e=>setting({view:e.currentTarget.value})}>
-      <option value="grid">Portadas</option><option value="dense">Compacta</option><option value="rows">Lista</option><option value="shelf">Estantería</option>
+      <option value="grid">Portadas</option><option value="dense">Compacta</option><option value="rows">Lista</option><option value="shelf">Estantería</option><option value="minimal">Minimalista</option><option value="table">Tabla</option><option value="carousel">Carrusel</option><option value="detail">Detallada</option>
      </select>
      <select aria-label="Orden" bind:value={sort}>
       <option value="title">Título</option><option value="year">Año</option><option value="score">Calificación</option>
@@ -589,7 +706,7 @@
      <select aria-label="Colección inteligente" bind:value={smart}>
       <option value="">Colección activa</option><option value="favorite">Favoritos</option><option value="top">8 puntos o más</option>
       <option value="duplicate">Posibles duplicados</option><option value="new">Sin actividad</option>
-      <option value="archive">Archivo</option>
+      <option value="missing">Sin portada</option><option value="archive">Archivo</option>
      </select>
      {#if franchises.length}<select aria-label="Franquicia" bind:value={group}><option value="">Todas las franquicias</option>{#each franchises as name}<option>{name}</option>{/each}</select>{/if}
      <button class="text" onclick={()=>{picking=!picking;selected=[];}}>{picking?'Cancelar selección':'Seleccionar'}</button>
@@ -599,7 +716,7 @@
     </div>
     {#if picking}
      <div class="tools3 panel">
-      <button class="small" onclick={()=>selected=shown.map(item=>item.id)}>Todos ({shown.length})</button><strong>{selected.length} elegidos</strong>
+      <button class="small" disabled={!!db.pagination} onclick={()=>selected=shown.map(item=>item.id)}>Todos ({shown.length})</button><strong>{selected.length} elegidos</strong>
       {#if selected.length}
        <button class="small" onclick={()=>bulk({archived:smart!=='archive'})}>{smart==='archive'?'Restaurar':'Archivar'}</button>
        <button class="small" onclick={()=>bulk({favorite:true})}>Favoritos</button>
@@ -610,7 +727,7 @@
       {/if}
      </div>
     {/if}
-    <div class="split library-title"><div><h2>{filter==='installed'?'Instalados':filter==='favorites'?'Favoritos':'Mi biblioteca'}</h2><p>{shown.length} {shown.length===1?'título':'títulos'}{filter==='installed'?' · Según Steam y la exportación local vinculada':''}</p></div></div>
+    <div class="split library-title"><div><h2>{filter==='installed'?'Instalados':filter==='favorites'?'Favoritos':'Mi biblioteca'}</h2><p>{totalRows} {totalRows===1?'título':'títulos'}{filter==='installed'?' · Según Steam y la exportación local vinculada':''}</p></div></div>
     {#if shown.length}
      {#if sort==='franchise' && grouped.length && !group}
       <div class="groups3">{#each grouped as [name,rows]}
@@ -633,12 +750,12 @@
         {/if}
         {#if page==='game'&&item.installedSources?.length}<small class="installed-badge">Instalado</small>{/if}
        </div>
-       <div class="card-text"><h3>{item.title}</h3><p>{page==='game'?[...new Set(item.copies.filter(c=>!c.missing).map(c=>c.source))].join(' · ')||'Sin copia activa':(page==='manga'||page==='book'?reading:states)[item.status]}{item.year?' · '+item.year:''}</p></div>
+       <div class="card-text"><h3>{item.title}</h3><p>{page==='game'?[...new Set(item.copies.filter(c=>!c.missing).map(c=>c.source))].join(' · ')||'Sin copia activa':(page==='manga'||page==='book'?reading:states)[item.status]}{item.year?' · '+item.year:''}</p>{#if view==='detail'||view==='table'}<small>★ {item.score||'—'} / 10 · {item.type==='game'?item.playMinutes+' min':percent(item)+'%'} · {date(item.touched)}</small>{/if}{#if view==='detail'}<p>{(details[item.id]||'').slice(0,180)}</p>{/if}</div>
       </button>
       {#if page==='game'}<button class="star" class:marked={item.favorite} aria-label={(item.favorite?'Quitar favorito ':'Marcar favorito ')+item.title} aria-pressed={item.favorite} onclick={()=>fav(item)}>{@html svg('star')}</button>{/if}
       {#if !picking}
        {#if page==='game'}
-        <button class="rowaction" onclick={()=>play(item)}>{item.running?'Finalizar sesión':item.steamId||item.linkedFile||(playniteCopy(item)&&db.windows)?'▶ Jugar':'Vincular juego'}</button>
+        <button class="rowaction" onclick={()=>play(item)}>{item.running?'Finalizar · '+Math.max(0,Math.floor((now-item.started)/60000))+' min':item.steamId||item.linkedFile||(playniteCopy(item)&&db.windows)?'▶ Jugar':'Vincular juego'}</button>
        {:else if ['book','anime','manga'].includes(page)}
         {@const count=page==='book'?item.pagesRead:page==='anime'?item.watched:item.chaptersRead}
         {@const total=page==='book'?item.totalPages:page==='anime'?item.total:item.totalChapters}
@@ -659,10 +776,10 @@
  </main>
  {@render dialogs()}
  {#snippet pagination()}
-  {#if shown.length>pageSize}
+  {#if totalRows>pageSize}
    <div class="pages"><button class="small" disabled={!currentPage} onclick={()=>pageTo(currentPage-1)}>Anterior</button>
-   <span>{currentPage+1} / {Math.ceil(shown.length/pageSize)}</span>
-   <button class="small" disabled={(currentPage+1)*pageSize>=shown.length} onclick={()=>pageTo(currentPage+1)}>Siguiente</button></div>
+   <span>{currentPage+1} / {Math.ceil(totalRows/pageSize)}</span>
+   <button class="small" disabled={(currentPage+1)*pageSize>=totalRows} onclick={()=>pageTo(currentPage+1)}>Siguiente</button></div>
   {/if}
  {/snippet}
 {#snippet tile(item)}
@@ -688,10 +805,21 @@
     {/each}
    </div>
    {#if page==='home'}
-    {#each [['Continuar',activeItems.filter(x=>x.status==='watching'||x.running)],['Actividad reciente',recent],['Favoritos',activeItems.filter(x=>x.favorite)],['Listos para jugar',activeItems.filter(x=>x.installedSources?.length)]] as [title,rows]}
-     {#if rows.length}<h2>{title}</h2><div class="minirows">{#each rows.slice(0,8) as item}{@render tile(item)}{/each}</div>{/if}
+    {#each db.interrupted||[] as s}
+     <section class="panel"><h2>Sesión interrumpida · {db.items.find(item=>item.id===s.id)?.title}</h2>
+      <label>Minutos desde {date(s.start)}<input type="number" min="0" max="100000" bind:value={sessionMinutes[s.id]}></label>
+      {#each ['Registrar','Descartar'] as action,i}<button class="small" disabled={!i&&sessionMinutes[s.id]==null} onclick={()=>run('Revisando sesión',async()=>{await call('session-recover',{id:s.id,minutes:i?null:sessionMinutes[s.id]});await load();})}>{action}</button>{/each}
+     </section>
+    {/each}
+    {#each db.settings.rules?.filter(r=>r.pin)||[] as rule}
+     {@const match=compile(rule.query)}
+     <h2>{rule.name}</h2><div class="minirows">{#each activeItems.filter(x=>match(x,index.get(x.id))).sort((a,b)=>rule.sort==='title'?byTitle(a,b):b[rule.sort]-a[rule.sort]).slice(0,8) as item}{@render tile(item)}{:else}<small>Sin coincidencias</small>{/each}</div>
+    {/each}
+    {#each [['Continuar',activeItems.filter(x=>x.status==='watching'||x.running)],['Actividad reciente',recent],['Favoritos',activeItems.filter(x=>x.favorite)],['Listos para jugar',activeItems.filter(x=>x.installedSources?.length)],['Próximos estrenos',activeItems.filter(x=>x.releaseDate>=new Date().toLocaleDateString('sv-SE')).sort((a,b)=>a.releaseDate.localeCompare(b.releaseDate))],['Préstamos',activeItems.filter(x=>x.loan)],['Lista de deseos',activeItems.filter(x=>x.wishlist)]] as [title,rows]}
+     {#if rows.length&&(!db.settings.blocks||db.settings.blocks.includes(title))}<h2>{title}</h2><div class="minirows">{#each rows.slice(0,8) as item}{@render tile(item)}{/each}</div>{/if}
     {/each}
    {:else}
+    <Annual {call} items={activeItems} goal={db.settings.goal||12} {setting}/>
     <section class="panel"><h2>Actividad acumulada</h2>
      {#each [['Minutos de juego','playMinutes'],['Sesiones de juego','sessions'],['Episodios de anime','watched'],['Capítulos de manga','chaptersRead'],['Páginas leídas','pagesRead']] as [label,field]}
       <div class="row"><span>{label}</span><strong>{activeItems.filter(x=>field!=='watched'||x.type==='anime').reduce((sum,x)=>sum+(x[field]||0),0).toLocaleString('es-MX')}</strong></div>
@@ -699,7 +827,11 @@
     </section>
     <section class="panel"><div class="split"><h2>Historial mensual</h2><input aria-label="Mes del historial" type="month" bind:value={calendarMonth}></div>
      <p>{monthHistory.filter(x=>x.type==='game').reduce((sum,x)=>sum+x.minutes,0)} minutos de juego · {monthHistory.length} actividades</p>
-     {#each monthHistory.slice(0,40) as row}<div class="row"><strong>{row.title}</strong><span>{date(row.at)} · {row.type==='game'?row.minutes+' min':'+'+row.units}</span></div>{/each}
+     {#each monthHistory.slice(0,monthLimit) as row}<div class="row"><strong>{row.title}</strong><span>{date(row.at)} · {row.type==='game'?row.minutes+' min':'+'+row.units}</span></div>{/each}
+     {#if monthHistory.length>monthLimit}<button class="small" onclick={()=>monthLimit+=40}>Ver más actividades</button>{/if}
+    </section>
+    <section class="panel"><h2>Compras de videojuegos</h2>
+     {#each currencies as [code]}<div class="row"><span>{code}</span><strong>{money(activeItems.filter(x=>x.type==='game'&&x.purchaseCurrency===code).reduce((n,x)=>n+(x.paid||0),0),code)}</strong></div>{/each}
     </section>
     <section class="panel"><h2>Juegos por tienda</h2>
      {#each [...new Set(activeItems.flatMap(x=>x.copies?.filter(c=>!c.missing).map(c=>c.source)||[]))] as source}
@@ -717,14 +849,22 @@
    <div class="split"><h2>{{trash:'Papelera',search:'Buscar y navegar',review:'Comparación con MyAnimeList',covers:'Gestor de portadas',connect:'Conectar biblioteca'}[panel]}</h2>
     <button class="small" onclick={()=>panel=''}>Cerrar</button></div>
    {#if panel==='search'}
-    <input placeholder="Título, alias, etiqueta o sección…" bind:value={globalQuery} use:activate>
-    <div class="actions">{#each [...visibleNav,['home','Inicio'],['calendar','Calendario'],['stats','Estadísticas'],['settings','Configuración']] as [id,label]}
+    <input placeholder="Título, alias o reglas · tipo:libro calificacion:>=8" bind:value={globalQuery} use:activate>
+    <div class="actions">{#each [...visibleNav,['home','Inicio'],['collections','Colecciones'],['calendar','Calendario'],['stats','Estadísticas'],['settings','Configuración']] as [id,label]}
      {#if normalize(label).includes(normalize(globalQuery))}<button class="small" onclick={()=>{panel='';navigate(id);}}>{label}</button>{/if}
     {/each}</div>
-    {#each (globalQuery?activeItems.filter(item=>matches(item,normalize(globalQuery).split(' '))):recent).slice(0,40) as item}{@render tile(item)}{/each}
+    {#each (globalQuery?activeItems.filter(item=>globalTest(item,index.get(item.id))):recent).slice(0,40) as item}
+     <div class="row">{@render tile(item)}
+      {#if item.type==='game'}
+       <button class="small" onclick={()=>{panel='';play(item);}}>{item.running?'Finalizar':'Jugar'}</button>
+      {:else if ['book','anime','manga'].includes(item.type)}
+       <button class="small" onclick={()=>step(item)}>+1</button>
+      {/if}
+     </div>
+    {/each}
    {:else if panel==='trash'}
     {#each trash as row}<div class="row"><span>{row.title}<small>{date(row.at)}</small></span>
-     <button class="small" onclick={()=>run('Restaurando',async()=>{await call('trash-recover',row.id);trash=await call('trash-list');await load();})}>Recuperar</button></div>
+     <button class="small" onclick={()=>run('Restaurando',async()=>{await call('trash-recover',{key:row.id,link:!row.executable||window.confirm('¿Restaurar también el lanzador local de este juego?')});trash=await call('trash-list');await load();})}>Recuperar</button></div>
     {:else}<p>Papelera vacía</p>{/each}
     {#if trash.length}<button class="small danger" onclick={()=>{if(window.confirm('¿Vaciar la papelera definitivamente?'))run('Vaciando',async()=>{await call('trash-empty');trash=[];});}}>Vaciar papelera</button>{/if}
    {:else if panel==='connect'}
@@ -773,16 +913,30 @@
    {#each settingsTabs as [id,label,symbol]}<button class:selected={settingsSection===id} aria-pressed={settingsSection===id} onclick={()=>settingsSection=id}><span class="icon">{@html svg(symbol)}</span>{label}</button>{/each}
   </div>
   <div class="settings-grid">
-   {#if settingsSection==='appearance'}
+   {#if settingsSection==='maintenance'}
+    <Maintenance {call} {run} {load} {db} {changePanel} open={openFromHub}/>
+   {:else if settingsSection==='appearance'}
    <section class="panel">
     <div class="panel-head"><span class="tile">{@html svg('palette')}</span><div><h2>Apariencia</h2><p>Elige cómo se ve tu biblioteca.</p></div></div>
-    <label class="check"><input type="checkbox" checked={db.settings.autoBackup!==false} onchange={e=>setting({autoBackup:e.currentTarget.checked})}>Copia diaria al iniciar · últimas siete copias</label>
+    <div class="row"><strong>Abrir al iniciar</strong><select aria-label="Página al iniciar" value={db.settings.startPage||'game'} onchange={e=>setting({startPage:e.currentTarget.value})}><option value="home">Inicio</option>{#each visibleNav as [id,label]}<option value={id}>{label}</option>{/each}</select></div>
+    <details class="extras"><summary>Personalizar Inicio</summary>
+     {#each blocks as block}
+      <label class="check"><input type="checkbox" checked={(db.settings.blocks||blocks).includes(block)} onchange={e=>setting({blocks:e.currentTarget.checked?[...(db.settings.blocks||blocks),block]:(db.settings.blocks||blocks).filter(x=>x!==block)})}>{block}</label>
+     {/each}
+    </details>
+    {#each [['zoom','Escala (%)',80,125,5,100],['cardWidth','Ancho de portada (px)',120,260,2,166],['coverLimit','Descargas simultáneas',1,8,1,4],['retention','Copias diarias a conservar',1,30,1,7]] as [key,label,min,max,step,initial]}
+     <label class="row">{label}<input type="range" {min} {max} {step} value={db.settings[key]||initial} onchange={e=>setting({[key]:Number(e.currentTarget.value)})}><strong>{db.settings[key]||initial}</strong></label>
+    {/each}
+    {#each [['contrast','Alto contraste'],['reduceMotion','Reducir movimiento']] as [key,label]}
+      <label class="check"><input type="checkbox" checked={db.settings[key]} onchange={e=>setting({[key]:e.currentTarget.checked})}>{label}</label>
+    {/each}
+    <label class="check"><input type="checkbox" checked={db.settings.autoBackup!==false} onchange={e=>setting({autoBackup:e.currentTarget.checked})}>Copia diaria al iniciar</label>
     <div class="actions">
      <button class="text" onclick={()=>call('backups-open')}>Abrir respaldos</button>
      <button class="text" onclick={()=>changePanel('trash')}>Papelera</button>
      <button class="text" onclick={()=>external('https://github.com/SebastianDeJesusHdz2/Vitrio/releases/latest')}>Última versión ↗</button>
     </div>
-    <div class="row"><strong>Tema</strong><div class="segment">{#each [['dark','Oscuro'],['light','Claro'],['system','Sistema']] as [id,label]}<button class:selected={db.settings.theme===id} onclick={()=>setting({theme:id})}>{label}</button>{/each}</div></div>
+    <div class="row"><strong>Tema</strong><div class="segment">{#each [['dark','Oscuro'],['amoled','AMOLED'],['light','Claro'],['system','Sistema']] as [id,label]}<button class:selected={db.settings.theme===id} onclick={()=>setting({theme:id})}>{label}</button>{/each}</div></div>
     <div class="row"><strong>Color de acento</strong><div class="swatches">{#each colors as [id,label,color]}<button style:--sample={color} class:selected={db.settings.accent===id} title={label} aria-label={label} onclick={()=>setting({accent:id})}><i></i></button>{/each}</div></div>
     <div class="row"><strong>Color de fondo</strong><select aria-label="Color de fondo" value={db.settings.surface} onchange={e=>setting({surface:e.currentTarget.value})}><option value="forest">Bosque</option><option value="graphite">Grafito</option><option value="navy">Medianoche</option><option value="stone">Piedra</option><option value="smoke">Humo</option></select></div>
     <div class="row"><strong>Marco de favoritos</strong><select aria-label="Marco de favoritos" value={db.settings.frame} onchange={e=>setting({frame:e.currentTarget.value})}><option value="glow">Resplandor</option><option value="line">Línea</option><option value="double">Doble línea</option><option value="dashed">Punteado</option><option value="none">Sin marco</option></select></div>
@@ -954,6 +1108,7 @@
         {#if seriesLoading}<p class="muted" role="status">Cargando episodios…</p>
         {:else if episodes&&!episodes.length}<p class="muted">Esta temporada aún tiene episodios sin publicar o sin registrar.</p>{/if}
         <div class="actions episode-actions">
+         <button type="button" class="small" disabled={!episodes?.some(ep=>!isWatched(edit,season,ep.number))} onclick={()=>{episodeChoice=episodes.find(ep=>!isWatched(edit,season,ep.number)).number;markSeries(true);}}>Marcar siguiente</button>
          <button class="small" type="button" disabled={!episodeChoice||seriesLoading||!!busy} onclick={()=>markSeries(false)}>Marcar hasta aquí</button>
          <button class="small" type="button" disabled={!episodeChoice||seriesLoading||!!busy} onclick={()=>markSeries(true)}>{episodeChoice&&isWatched(edit,season,episodeChoice)?'Desmarcar solo este episodio':'Marcar solo este episodio'}</button>
         </div>
@@ -997,6 +1152,53 @@
       {#if edit.type==='game'}
        <div class="actions"><button type="button" class="small" onclick={()=>{const title=edit.title,id=edit.steamId;close();clearSearch();query=title;remote(undefined,id);}}>Comparar precios de este juego</button></div>
       {/if}
+      {#if edit.type==='game'&&edit.history?.length}
+       <details class="extras"><summary>Sesiones · editar minutos</summary>
+        {#each [...edit.history].reverse().slice(0,50) as entry}
+         <div class="row"><small>{date(entry.at)}</small>
+          <input type="number" min="0" max="100000" aria-label="Minutos de sesión" bind:value={entry.minutes}>
+          <button type="button" class="small" onclick={()=>run('Corrigiendo',async()=>{
+            const updated=await call('session-edit',{id:edit.id,at:entry.at,minutes:entry.minutes});
+            if(edit?.id===updated.id)edit.playMinutes=updated.playMinutes;
+            await load();
+          })}>Aplicar</button></div>
+        {/each}
+       </details>
+      {/if}
+      {#if edit.id&&['anime','manga','series'].includes(edit.type)}
+       {@const key=edit.type==='series'?season+'.'+episodeChoice:'0.'+partNumber}
+       <details class="extras"><summary>Archivo por {edit.type==='manga'?'volumen':'episodio'} · {Object.keys(partFiles).length} vinculados</summary>
+        {#if edit.type==='series'}<p>{episodeChoice?'T'+season+' E'+episodeChoice:'Selecciona un episodio en la ficha.'}</p>
+        {:else}<label>{edit.type==='manga'?'Volumen':'Episodio'}<input type="number" min="1" max="100000" bind:value={partNumber}></label>{/if}
+        {#if edit.type==='series'?!!episodeChoice:partNumber>0}
+         <div class="actions">
+          <button class="small" type="button" onclick={()=>partAction('bind')}>{partFiles[key]?'Cambiar archivo':'Vincular archivo'}</button>
+          {#if partFiles[key]}
+           <button class="small" type="button" onclick={()=>partAction('play')}>Abrir {partFiles[key]}</button>
+           <button class="small" type="button" onclick={()=>partAction('remove')}>Desvincular</button>
+          {/if}
+         </div>
+        {/if}
+       </details>
+      {/if}
+      <details class="extras"><summary>Seguimiento y datos adicionales</summary>
+       <div class="input-group">
+        <label>{edit.type==='movie'?'Dirección':'Autoría o estudio'}<input maxlength="160" bind:value={edit.creator}></label>
+        <label>Duración en minutos<input type="number" min="0" bind:value={edit.duration}></label>
+        {#if edit.type==='book'}
+          <label>Minuto de audiolibro<input type="number" min="0" bind:value={edit.audioPosition}></label>
+          <label>Prestado a<input maxlength="120" bind:value={edit.loan}></label>
+          <label>Devolución<input type="date" bind:value={edit.due}></label>
+        {/if}
+        {#if edit.type==='game'}
+          <label>Preferir al iniciar<select bind:value={edit.preferredLauncher}><option value="auto">Automático</option><option value="local">Vínculo local</option><option value="steam">Steam</option>{#if db.windows}<option value="playnite">Playnite</option>{/if}</select></label>
+          <label>Importe pagado<input type="number" min="0" step="0.01" bind:value={edit.paid}></label>
+          <label>Moneda de compra<select bind:value={edit.purchaseCurrency}>{#each currencies as [code]}<option>{code}</option>{/each}</select></label>
+          <label>Precio objetivo · {edit.targetCurrency||db.settings.currency}<input type="number" min="0" step="0.01" bind:value={edit.targetPrice}></label>{/if}
+       </div>
+       <label class="check"><input type="checkbox" bind:checked={edit.wishlist}>Lista de deseos</label>
+       {#if edit.type!=='game'}<button type="button" class="small" onclick={()=>{if(confirm('¿Reiniciar el progreso? Se conserva la actividad anterior. Al guardar se sincronizará el cambio si corresponde.'))Object.assign(edit,{cycle:(edit.cycle||0)+1,status:'pending',watched:0,pagesRead:0,chaptersRead:0,volumesRead:0,audioPosition:0,episodeCounts:{},episodes:[],episodeOmissions:[],lastWatchedSeason:0});}}>Nuevo ciclo · {1+(edit.cycle||0)}</button>{/if}
+      </details>
       <label>Notas<textarea rows="2" maxlength="4000" bind:value={edit.notes}></textarea></label>
       <div class="actions"><button type="button" class="small" onclick={()=>run('Cargando portada',async()=>{const poster=await call('poster-pick');if(poster&&edit)edit.customPoster=poster;})}>Elegir portada local</button>{#if edit.customPoster||edit.poster}<button class="text" type="button" onclick={()=>{edit.customPoster='';edit.poster='';}}>Quitar portada</button>{/if}</div>
       {#if edit.id&&db.lists.length&&listType(edit.type)}<fieldset><legend>Listas</legend>{#each db.lists as list}<label class="check"><input type="checkbox" checked={list.items.includes(edit.id)} onchange={()=>listToggle(list)}>{list.name}</label>{/each}</fieldset>{/if}
@@ -1011,11 +1213,11 @@
       <label class="check"><input type="checkbox" bind:checked={onlineCovers}>Mostrar portadas en línea cuando falte una local</label>
       {#if onlineCovers}<p class="muted">Las portadas en línea necesitan internet al abrir el catálogo.</p>{/if}
      </fieldset>
-     <div class="dialog-actions"><button class="secondary" disabled={!!busy} onclick={()=>exportFile('json')}>Exportar JSON</button><button class="primary" disabled={!!busy} onclick={()=>exportFile('html')}>Exportar HTML</button></div>
+     <div class="dialog-actions"><button class="secondary" disabled={!!busy} onclick={()=>exportFile('vitrio')}>Comprimir .vitrio</button><button class="secondary" disabled={!!busy} onclick={()=>exportFile('json')}>Exportar JSON</button><button class="primary" disabled={!!busy} onclick={()=>exportFile('html')}>Exportar HTML</button></div>
     {:else if modal==='restore'}
-     <p>El respaldo se combina con tu biblioteca actual. Al elegir una categoría, solo se restauran sus fichas y sus listas.</p>
-     <label>Categoría a restaurar<select bind:value={collectionCategory}><option value="">Lo que incluya el archivo</option>{#each nav as [id,label]}<option value={id}>{label}</option>{/each}</select></label>
-     <div class="dialog-actions"><button class="primary" disabled={!!busy} onclick={restoreBackup}>Elegir archivo JSON</button></div>
+     <label>Modo<select bind:value={restoreMode}><option value="merge">Combinar y actualizar</option><option value="missing">Añadir fichas faltantes</option><option value="replace">Reemplazar categoría</option></select></label><p>Podrás revisar los cambios antes de restaurar. Se guardará una copia previa.</p>
+     <label>Categoría a restaurar<select aria-label="Categoría a restaurar" bind:value={collectionCategory}><option value="">Lo que incluya el archivo</option>{#each nav as [id,label]}<option value={id}>{label}</option>{/each}</select></label>
+     <div class="dialog-actions"><button class="primary" disabled={!!busy} onclick={restoreBackup}>Elegir JSON o .vitrio</button></div>
     {:else if modal==='clear-category'}
      <p>Se eliminarán las fichas de {nav.find(([id])=>id===clearCategory)?.[1]}, su progreso y sus referencias en listas. Las listas que queden vacías por este cambio también se eliminarán.</p>
      {#if clearCategory==='game'}<p>Se desvinculará el JSON de videojuegos. Tu biblioteca en el launcher se conserva.</p>{/if}

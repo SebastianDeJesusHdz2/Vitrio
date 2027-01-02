@@ -22,27 +22,66 @@ Las capturas de Vitrio 3.0.0 usan una biblioteca ficticia.
 
 ## Instalación
 
-Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v3.0.0).
+Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/SebastianDeJesusHdz2/Vitrio/releases).
 
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
-| Windows x64 | `Vitrio-3.0.0-win-x64.exe` | Ejecuta el instalador para tu usuario para abrir Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-3.0.0-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-3.0.0-linux-amd64.deb`. |
-| Otras distribuciones compatibles x64 | `Vitrio-3.0.0-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-3.0.0-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Windows x64 | `Vitrio-4.0.0-win-x64.exe` | Ejecuta el instalador para tu usuario para abrir Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-4.0.0-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-4.0.0-linux-amd64.deb`. |
+| Otras distribuciones compatibles x64 | `Vitrio-4.0.0-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-4.0.0-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
 
-## Novedades de la versión 3.0.0
+## Novedades de la versión 4.0.0
+
+La primera apertura de una biblioteca existente guarda una copia local de SQLite junto a la base, con el sufijo `.pre-4-<fecha en milisegundos>`. Vitrio crea índices de fichas y actividad y conserva los registros que aún estaban guardados. Los eventos que ya se descartaron en versiones anteriores no se pueden recuperar con esta migración.
+
+### Colecciones inteligentes y búsqueda
+
+Abre **Colecciones** para elegir una plantilla, combinar reglas, guardar un orden y fijar el resultado en Inicio. Las listas manuales conservan sus miembros. Las colecciones inteligentes se calculan con los datos actuales de las categorías visibles. También puedes usar reglas en el buscador local o con **Ctrl + K**.
+
+| Consulta | Qué encuentra |
+|---|---|
+| `tipo:juego instalado:si estado:pendiente` | Juegos instalados pendientes |
+| `tipo:libro restan:<50 -estado:terminado` | Libros con menos de 50 páginas por leer y total conocido |
+| `tipo:cine duracion:<120` | Películas con duración registrada de menos de dos horas |
+| `estado:curso actividad:>=30dias` | Obras en curso sin cambios desde hace al menos 30 días |
+| `calificacion:>=9` | Obras con nueve o diez puntos |
+| `etiqueta:rpg tienda:steam` | Juegos de Steam etiquetados como RPG |
+| `deseo:si` | Lista de deseos |
+| `prestado:si` | Libros con un préstamo registrado |
+
+Separa condiciones con espacios. Usa el signo `|` entre alternativas y el guion `-` para excluir una condición. Las reglas se aplican en la biblioteca local. El botón de consulta externa busca en el proveedor correspondiente.
+
+### Bibliotecas y actividad
+
+- En categorías de más de 300 obras, la vista inicial por título carga páginas de 60 fichas desde SQLite. Al filtrar se consultan resúmenes de la categoría. El editor carga los detalles al abrir cada ficha. Las portadas incrustadas se sirven mediante el protocolo local.
+- **Configuración → Apariencia** permite elegir la pantalla inicial, bloques de Inicio, escala, tamaño de portadas, descargas simultáneas, alto contraste, movimiento reducido y tema AMOLED. Las preferencias de filtros, orden y página se conservan por sección durante la sesión.
+- **Estadísticas** incorpora un resumen anual, una gráfica mensual, una meta de obras con actividad, compras de videojuegos por moneda e historial mensual ampliable. Las sesiones y los avances de libros, cine, series, anime y manga alimentan el historial.
+- **Videojuegos** permite elegir el lanzador preferido, editar minutos de sesiones recientes y revisar partidas interrumpidas en Inicio. En pantalla completa puedes usar X para iniciar desde la tarjeta, Y para favoritos y el botón de menú para salir. La comparación registra mínimos diarios locales por edición y moneda al consultar precios. Si el juego tiene un identificador de Steam coincidente, puedes ver el aviso de precio objetivo en la moneda configurada.
+- **Anime y Manga** agrupan avances y reintentan los envíos pendientes al recuperar la conexión. Puedes resolver los conflictos de MyAnimeList por campo. Las fichas permiten asociar un archivo local por episodio de anime o volumen de manga.
+- **Series** añade archivos por episodio y permite marcar el siguiente capítulo pendiente de la temporada. Las fichas de cine y lectura también permiten iniciar nuevos ciclos de consumo conservando el historial.
+- **Libros** añade minuto de audiolibro, préstamo y fecha de devolución. En las fichas encontrarás estos campos en **Seguimiento y datos adicionales**.
+
+### Mantenimiento y recuperación
+
+**Configuración → Mantenimiento** comprueba SQLite, muestra el tamaño de las portadas, detecta vínculos principales rotos y ofrece limpiar la caché de consultas e imágenes huérfanas. Para combinar duplicados, revisa primero ambas fichas. Se conserva el progreso de la principal y se incorporan notas, etiquetas, listas y actividad de la secundaria. Solo se puede absorber una ficha manual sin vínculos ni copias externas. La secundaria queda en la papelera.
+
+El nuevo formato `.vitrio` comprime el JSON de la colección con gzip. La compresión no cifra el archivo. Se siguen admitiendo los respaldos JSON completos y por categoría. La vista previa indica cuántas fichas son nuevas y cuántas existen. Puedes combinar, añadir las que faltan o reemplazar una categoría. Se crea una copia antes de restaurar o vaciar una categoría. El máximo de una exportación restaurable es de 100 000 fichas, 5 000 listas y 512 MiB sin comprimir.
+
+Las rutas, los lanzadores, la papelera y las credenciales quedan fuera del respaldo portátil. Al recuperar un juego de la papelera local, Vitrio pide confirmación para volver a activar su lanzador. El respaldo de la colección incluye las decisiones pendientes y los datos de conflictos de MyAnimeList.
+
+## Guía de uso
 
 Puedes crear una colección con **Nueva ficha**, guardar tus propias portadas, llevar el progreso, crear listas y abrir juegos locales sin instalar Heronite o Playnite. La aplicación incluye Electron y SQLite.
 
 ### Navegación y organización
 
 - **Inicio** muestra las categorías, obras en curso, actividad reciente, favoritos y juegos instalados. Contrae la barra lateral para ver más fichas. **Ctrl + K** busca en todas las secciones visibles por título, nombre alternativo, autor, ISBN, identificador, etiqueta o franquicia.
-- Elige entre **Portadas**, **Compacta**, **Lista** y **Estantería**. Vitrio recuerda la vista y muestra hasta 60 fichas por página. Las portadas se solicitan al acercarse a la zona visible.
+- Elige entre **Portadas**, **Compacta**, **Lista**, **Estantería**, **Minimalista**, **Tabla**, **Carrusel** y **Detallada**. Vitrio recuerda la vista y muestra hasta 60 fichas por página. Las portadas se solicitan al acercarse a la zona visible.
 - Ordena por actividad, año, calificación, título, tiempo de juego o franquicia. Los filtros inteligentes identifican favoritos, puntuaciones de 8 o más, posibles duplicados por título, fichas sin actividad y elementos archivados.
 - **Seleccionar** permite elegir varias fichas o todos los resultados para cambiar estado, añadir etiquetas, agrupar por franquicia, marcar favoritos o archivar. El orden por franquicia muestra los grupos, sus avances y un filtro por nombre. Puedes mezclar categorías en tus listas.
-- En la ficha puedes guardar alias, notas, una fecha de estreno y un archivo local. El calendario mensual usa las fechas de las fichas. En Estadísticas puedes consultar minutos y sesiones de juego, episodios, capítulos, páginas, juegos por tienda e historial mensual de avances locales. Cada obra conserva hasta 365 registros de actividad.
+- En la ficha puedes guardar alias, notas, una fecha de estreno y un archivo local. El calendario mensual usa las fechas de las fichas. En Estadísticas puedes consultar minutos y sesiones de juego, episodios, capítulos, páginas, juegos por tienda e historial mensual de avances locales. El historial ya no se recorta a 365 registros por obra.
 - **F11** activa la pantalla completa. En Videojuegos, un mando estándar permite mover el foco con la cruceta o el stick izquierdo, abrir una ficha con A y cambiar de página con los botones superiores.
 
 ### Videojuegos y portadas
@@ -63,7 +102,7 @@ Puedes crear una colección con **Nueva ficha**, guardar tus propias portadas, l
 
 ### Recuperación
 
-Al iniciar con una colección existente se guarda una copia JSON al día, hasta siete días con actividad de inicio. En **Configuración → Apariencia** puedes cambiar esta opción y abrir la carpeta de respaldos. Para recuperar un archivo utiliza **Exportación y respaldo → Restaurar JSON**. La papelera permite recuperar fichas quitadas individualmente y su pertenencia a listas existentes. El borrado completo de una categoría es definitivo.
+Al iniciar con una colección existente se guarda una copia JSON al día, con una retención predeterminada de siete copias diarias y configurable de una a treinta. En **Configuración → Apariencia** puedes cambiar esta opción y abrir la carpeta de respaldos. Para recuperar un archivo utiliza **Exportación y respaldo → Restaurar JSON**. La papelera permite recuperar fichas quitadas individualmente y su pertenencia a listas existentes. El borrado completo de una categoría es definitivo.
 
 Al exportar manualmente en JSON puedes incluir miniaturas locales con un presupuesto de 32 MB para imágenes adicionales. Los respaldos automáticos contienen los datos de la colección y las imágenes integradas en las fichas. Las credenciales se transfieren por separado.
 
@@ -93,7 +132,7 @@ Para migrar tus claves de API, entra en **Configuración → APIs → Exportar c
 
 ## Respaldo
 
-**Exportar colección** genera un JSON restaurable desde Configuración o un HTML visual que puedes abrir sin conexión. Ambos formatos permiten exportar toda la biblioteca o una categoría. Al restaurar puedes aplicar solo una categoría de un respaldo completo o abrir un respaldo parcial. El HTML incluye fichas con información de la colección, buscador, filtros y portadas locales incrustadas si están disponibles. También puedes habilitar portadas en línea, que necesitan internet al abrirlo. La exportación excluye las credenciales y el estado de instalación local de los videojuegos. Al restaurar un JSON anterior, Vitrio vuelve a calcular ese estado en este equipo.
+**Exportar colección** genera un JSON, una copia comprimida .vitrio o un catálogo HTML que puedes abrir sin conexión. Los tres formatos permiten exportar toda la biblioteca o una categoría. Al restaurar puedes aplicar solo una categoría de un respaldo completo o abrir un respaldo parcial. El HTML incluye fichas con información de la colección, buscador, filtros y portadas locales incrustadas si están disponibles. También puedes habilitar portadas en línea, que necesitan internet al abrirlo. La exportación excluye las credenciales y el estado de instalación local de los videojuegos. Al restaurar un JSON anterior, Vitrio vuelve a calcular ese estado en este equipo.
 
 ## Desarrollo
 
@@ -108,6 +147,7 @@ Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de
 
 ## Historial de versiones
 
+- **4.0.0** · Colecciones inteligentes y consultas avanzadas, vistas adicionales, inicio configurable, paginación de bibliotecas grandes, historial mensual y anual, recuperación de sesiones, seguimiento de precios y compras, archivos por episodio y volumen, préstamos, conflictos por campo, mantenimiento y respaldos comprimidos.
 - **3.0.0** · Inicio, navegación lateral, calendario, estadísticas, edición múltiple, progreso rápido, búsqueda global, revisión de MyAnimeList, reparación de portadas, lanzamiento y registro de sesiones, asistente de conexión, papelera y respaldos automáticos.
 
 - **0.2.7** · Importación y vínculo de bibliotecas de Heronite, detección local de instalaciones de Steam y respaldo de videojuegos sin estado de instalación. Se retira el inicio de juegos desde Vitrio y se añade la eliminación por categoría con confirmación.

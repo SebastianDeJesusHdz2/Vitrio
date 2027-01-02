@@ -171,12 +171,12 @@
 .shell .grid[data-view=shelf] {grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:22px 6px}
 .shell .grid[data-view=shelf] .card {border-bottom:5px solid var(--line);border-radius:4px;box-shadow:0 8px 12px #0003}
 .shell .grid[data-view=shelf] .cover {aspect-ratio:2/3}
-.shell .grid[data-view=rows] {grid-template-columns:1fr;gap:6px}
-.shell .grid[data-view=rows] .card,.shell .grid[data-view=rows] .card-body {flex-direction:row;align-items:center;min-width:0;contain-intrinsic-size:auto 80px}
-.shell .grid[data-view=rows] .cover {width:64px;flex:none;aspect-ratio:4/5}
-.grid[data-view=rows] .star {position:static;margin-right:12px}
-.grid[data-view=rows] .installed-badge {display:none}
-.grid[data-view=rows] .rowaction {width:140px;border:0;margin-right:12px}
+.shell .grid:is([data-view=rows],[data-view=table]) {grid-template-columns:1fr;gap:6px}
+.shell .grid:is([data-view=rows],[data-view=table]) .card,.shell .grid:is([data-view=rows],[data-view=table]) .card-body {flex-direction:row;align-items:center;min-width:0;contain-intrinsic-size:auto 80px}
+.shell .grid:is([data-view=rows],[data-view=table]) .cover {width:64px;flex:none;aspect-ratio:4/5}
+.grid:is([data-view=rows],[data-view=table]) .star {position:static;margin-right:12px}
+.grid:is([data-view=rows],[data-view=table]) .installed-badge {display:none}
+.grid:is([data-view=rows],[data-view=table]) .rowaction {width:140px;border:0;margin-right:12px}
 .rowaction {width:100%;border:0;border-top:1px solid var(--line);background:var(--surface);padding:9px;color:var(--accent);font-weight:650;font-size:12px}
 .rowaction:hover {background:var(--accent);color:var(--base)}
 .shell.focusMode {grid-template-columns:0 minmax(0,1fr)}
@@ -217,3 +217,22 @@
 .shell .topbar{gap:10px}
 .shell .topbar .brand{margin-bottom:8px}
 .shell .topbar nav button{padding-block:9px}
+
+/* Vitrio 4 */
+.shell[data-theme=amoled]{--bg:#000;--panel:#080808;--surface:#101010;--side:#050505;--line:#303030}
+.shell.contrast{--muted:var(--fg);--line:color-mix(in srgb,var(--fg) 65%,transparent)}
+.shell.reduced *{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+.shell .grid[data-view=grid]{grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--cardWidth)),1fr))}
+.grid[data-view=minimal] :is(.card-text p,.rowaction){display:none}
+.shell .grid[data-view=carousel]{display:flex;overflow-x:auto;scroll-snap-type:x proximity;padding:14px}
+.grid[data-view=carousel] .card{flex:0 0 min(42vw,310px);scroll-snap-align:center}
+.shell .grid[data-view=detail]{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+.grid[data-view=detail] .cover{aspect-ratio:4/3}
+.grid[data-view=table] .cover{display:none}
+.grid[data-view=table] .card-text{display:grid;grid-template-columns:2fr 1fr 2fr;align-items:center;width:100%;gap:14px}
+.bars{display:grid;grid-template-columns:repeat(12,1fr);gap:6px;align-items:end;margin-block:14px}
+.bars div{display:grid;text-align:center;gap:6px}
+.bars i{background:var(--accent);border-radius:4px 4px 0 0}
+.extras{border-block:1px solid var(--line);padding:12px 0}
+.extras summary{cursor:pointer;color:var(--accent);margin-bottom:8px}
+.dashboard input[type=number]{max-width:115px}

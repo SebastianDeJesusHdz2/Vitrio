@@ -9,13 +9,18 @@ function desktopActions({store,dialog,shell,window,notify}) {
     if (item?.type !== 'game') throw Error('Juego no disponible.');
     return item;
   }
-  function finish(id) {
-    const start = sessions.get(id);
+  function begin(id,start){
+    store.put('config','session:'+id,{id,start});
+    sessions.set(id,start);
+  }
+  function finish(id,override) {
+    const start = sessions.get(id)??store.get('config','session:'+id)?.start;
     if (!start) return;
     sessions.delete(id);
+    store.remove('config','session:'+id);
     const item = store.get('library',id);
     if (!item) return;
-    const minutes = Math.round((Date.now()-start)/60000);
+    const minutes = override??Math.max(0,Math.round((Date.now()-start)/60000));
     store.saveItem({...item,playMinutes:(item.playMinutes||0)+minutes,lastPlayed:start,
       sessions:(item.sessions||0)+1,touched:Date.now(),
       history:[...(item.history||[]),{at:start,minutes}]},false);
@@ -25,6 +30,12 @@ function desktopActions({store,dialog,shell,window,notify}) {
     sessions,
     close:()=>[...sessions.keys()].forEach(finish),
     handlers:{
+      'session-recover':({id,minutes})=>{
+        if(sessions.has(id))throw Error('La sesión sigue activa.');
+        if(minutes===null)return store.remove('config','session:'+id);
+        if(!Number.isInteger(minutes)||minutes<0||minutes>100000)throw Error('Duración inválida.');
+        finish(id,minutes);
+      },
       'bind-launcher':({id,kind,target})=>{
         game(id);
         const value=String(target||'').trim();
@@ -38,10 +49,18 @@ function desktopActions({store,dialog,shell,window,notify}) {
         store.put('config','launch:'+id,{kind,target:value,type:'game'});
         return kind+' · '+value;
       },
-      'bind-file':async ({id,remove})=>{
+      'bind-file':async ({id,remove,part})=>{
         const item = store.get('library',id);
         if (!item) throw Error('Guarda la ficha primero.');
-        if (remove) return store.remove('config','launch:'+id);
+        if(part!==undefined){
+          if(!['anime','series','manga'].includes(item.type)||!/^\d{1,3}\.\d{1,6}$/.test(part))throw Error('Episodio o volumen inválido.');
+          if(remove){
+            const links=store.get('config','parts:'+id)||{};
+            delete links[part];
+            store.put('config','parts:'+id,links);
+            return;
+          }
+        }else if (remove) return store.remove('config','launch:'+id);
         const executable = item.type==='game';
         const result = await dialog.showOpenDialog(window(),{
           title:executable?'Elegir ejecutable del juego':'Elegir archivo multimedia',
@@ -53,8 +72,17 @@ function desktopActions({store,dialog,shell,window,notify}) {
           if (process.platform==='win32' && !/\.exe$/i.test(file)) throw Error('Selecciona un archivo EXE.');
           await fs.access(file,fs.constants.X_OK).catch(()=>{throw Error('El archivo necesita permiso de ejecución.');});
         } else if (!/\.(mp4|mkv|webm|avi|m4v|mov|pdf|epub|cbz|cbr|mp3|flac|m4b)$/i.test(file)) throw Error('Formato de archivo incompatible.');
-        store.put('config','launch:'+id,{file,type:item.type});
+        if(part!==undefined){
+          store.put('config','parts:'+id,{...store.get('config','parts:'+id),[part]:file});
+        }else store.put('config','launch:'+id,{file,type:item.type});
         return path.basename(file);
+      },
+      'media-parts':id=>Object.fromEntries(Object.entries(store.get('config','parts:'+id)||{}).map(([key,file])=>[key,path.basename(file)])),
+      'open-part':async({id,part})=>{
+        const file=store.get('config','parts:'+id)?.[part];
+        if(typeof file!=='string'||!['anime','series','manga'].includes(store.get('library',id)?.type))throw Error('Archivo no disponible.');
+        const error=await shell.openPath(file);
+        if(error)throw Error(error);
       },
       'open-media':async id=>{
         const link = store.get('config','launch:'+id);
@@ -65,21 +93,22 @@ function desktopActions({store,dialog,shell,window,notify}) {
       'play-game':async ({id,steam})=>{
         const item = game(id);
         if (sessions.has(id)) return finish(id);
+        if(store.get('config','session:'+id))throw Error('Revisa la sesión interrumpida en Inicio.');
         const link = store.get('config','launch:'+id);
         if (steam==='playnite') {
           const guid=item.copies.filter(copy=>!copy.missing&&!copy.id.startsWith('heronite/'))
             .map(copy=>copy.id.split('/').pop()).find(id=>/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id));
           if (!guid) throw Error('Identificador de Playnite no disponible.');
           await shell.openExternal('playnite://playnite/start/'+guid);
-          sessions.set(id,Date.now());
+          begin(id,Date.now());
         } else if (steam || link?.type!=='game') {
           if (!/^[1-9]\d{0,9}$/.test(item.steamId)) throw Error('Elige un ejecutable para jugar.');
           await shell.openExternal('steam://rungameid/'+item.steamId);
-          sessions.set(id,Date.now());
+          begin(id,Date.now());
         } else if (link.kind==='lutris'||link.kind==='heroic') {
           const prefix=link.kind==='lutris'?'lutris:rungameid/':'heroic://launch/';
           await shell.openExternal(prefix+link.target);
-          sessions.set(id,Date.now());
+          begin(id,Date.now());
         } else {
           const flatpak=link.kind==='flatpak';
           const file=flatpak?'/usr/bin/flatpak':link.file;
@@ -91,7 +120,7 @@ function desktopActions({store,dialog,shell,window,notify}) {
             child.once('spawn',resolve);
           });
           const start = Date.now();
-          sessions.set(id,start);
+          begin(id,start);
           child.once('exit',()=>{if(sessions.get(id)===start) finish(id);});
           child.unref();
         }

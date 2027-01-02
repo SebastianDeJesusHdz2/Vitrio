@@ -1,6 +1,6 @@
 {
   "name": "vitrio",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "private": true,
   "description": "Biblioteca personal de videojuegos, anime, manga, cine, series y libros.",
   "main": "backend/main.cjs",
@@ -23,6 +23,7 @@
     },
     "files": [
       "backend/*.cjs",
+      "backend/*.mjs",
       "!backend/demo.cjs",
       "dist/**",
       "!dist/assets/demo-art-*.png",

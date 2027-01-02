@@ -1,3 +1,4 @@
+const {catalogIndex}=require('./catalog.cjs');
 const { DatabaseSync } = require('node:sqlite');
 const { createHash, randomUUID } = require('node:crypto');
 const { coverName } = require('./covers.cjs');
@@ -38,10 +39,17 @@ function itemFrom(raw) {
     id, title, type: raw.type, provider, externalId,
     aliases:texts(raw.aliases), tags:texts(raw.tags), franchise:stripText(raw.franchise,120),
     archived:raw.archived===true, releaseDate:/^\d{4}-\d{2}-\d{2}$/.test(raw.releaseDate) ? raw.releaseDate : '',
-    history:Array.isArray(raw.history)?raw.history.filter(entry=>numberDate(entry?.at)).slice(-365)
+    history:Array.isArray(raw.history)?raw.history.filter(entry=>numberDate(entry?.at))
       .map(entry=>({at:entry.at,minutes:number(entry.minutes),units:number(entry.units)})):[],
-    touched:numberDate(raw.touched), playMinutes:number(raw.playMinutes), sessions:number(raw.sessions),
+    touched:numberDate(raw.touched), playMinutes:numberDate(raw.playMinutes), sessions:numberDate(raw.sessions),
     lastPlayed:numberDate(raw.lastPlayed), customPoster:safeUrl(raw.customPoster),
+    duration:number(raw.duration), audioPosition:number(raw.audioPosition),
+    loan:stripText(raw.loan,120), due:/^\d{4}-\d{2}-\d{2}$/.test(raw.due)?raw.due:'',
+    creator:stripText(raw.creator,160), cycle:number(raw.cycle),
+    preferredLauncher:['auto','steam','playnite','local'].includes(raw.preferredLauncher)?raw.preferredLauncher:'auto',
+    targetCurrency:['MXN','USD','EUR'].includes(raw.targetCurrency)?raw.targetCurrency:'MXN',
+    paid:Math.max(0,Number(raw.paid)||0),purchaseCurrency:['MXN','USD','EUR'].includes(raw.purchaseCurrency)?raw.purchaseCurrency:'MXN',
+    targetPrice:Math.max(0,Number(raw.targetPrice)||0), wishlist:raw.wishlist===true,
     year: Math.max(0, Math.min(3000, Number(raw.year) || 0)),
     status: statuses.includes(raw.status) ? raw.status : 'pending',
     score: Math.max(0, Math.min(10, Math.floor(Number(raw.score) || 0))),
@@ -96,6 +104,12 @@ function openStore(path) {
     CREATE TABLE IF NOT EXISTS cache (id TEXT PRIMARY KEY, saved INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, data TEXT NOT NULL);
   `);
+  if(path!==':memory:'&&db.prepare('PRAGMA user_version').get().user_version<4&&db.prepare('SELECT 1 FROM library LIMIT 1').get()){
+    const backup=path+'.pre-4-'+Date.now();
+    db.prepare('VACUUM INTO ?').run(backup);
+    require('node:fs').chmodSync(backup,0o600);
+  }
+  const catalog=catalogIndex(db);
   const tables = new Set(['library', 'lists', 'config', 'pending']);
   function sqlTable(table) {
     if (!tables.has(table)) throw Error('Tabla inválida.');
@@ -145,15 +159,24 @@ function openStore(path) {
   function saveSettings(input) {
     const current = settings();
     for (const [name, allowed] of Object.entries({
-      view:['grid','dense','rows','shelf'],theme:['dark','light','system'], accent:['mint','orchid','amber','ocean','rose','slate','coral','lime','teal','ruby','copper','lavender','olive','fuchsia','electric'],
+      view:['grid','dense','rows','shelf','minimal','table','carousel','detail'],theme:['dark','light','system','amoled'], accent:['mint','orchid','amber','ocean','rose','slate','coral','lime','teal','ruby','copper','lavender','olive','fuchsia','electric'],
       surface:['forest','graphite','navy','stone','smoke'], frame:['glow','line','double','dashed','none'], currency:['MXN','USD','EUR'],
     })) {
       if (allowed.includes(input[name])) current[name] = input[name];
     }
     if (/^[A-Z]{2}$/.test(input.region ?? '')) current.region = input.region;
-    for (const flag of ['includeAdult','autoSync','autoBackup','compactNav']) {
+    for (const flag of ['includeAdult','autoSync','autoBackup','compactNav','reduceMotion','contrast']) {
       if (typeof input[flag] === 'boolean') current[flag] = input[flag];
     }
+    if(['home',...types].includes(input.startPage))current.startPage=input.startPage;
+    for(const field of ['zoom','cardWidth','goal','coverLimit','retention']){
+      const [min,max]=({zoom:[80,125],cardWidth:[120,260],goal:[1,10000],coverLimit:[1,8],retention:[1,30]})[field];
+      if(Number.isInteger(input[field])&&input[field]>=min&&input[field]<=max)current[field]=input[field];
+    }
+    if(Array.isArray(input.blocks))current.blocks=unique(input.blocks).slice(0,12);
+    if(Array.isArray(input.rules))current.rules=input.rules.slice(0,100).filter(r=>r?.name&&r?.query).map(r=>({
+      name:stripText(r.name,80),query:stripText(r.query,500),pin:r.pin===true,sort:stripText(r.sort,24)
+    }));
     if (typeof input.offline === 'boolean') current.offline = input.offline;
     if (Array.isArray(input.hiddenTabs)) current.hiddenTabs = types.filter((type) => input.hiddenTabs.includes(type));
     return put('config', 'settings', current);
@@ -227,16 +250,18 @@ function openStore(path) {
   const playniteImport = (input, text) => importGameLibrary(input, text, 'playnite');
   const heroniteImport = (input, text) => importGameLibrary(input, text, 'heronite');
 
-  function clearCategory(category) {
+  function clearCategory(category,nested=false) {
     const scope = categoryScope(category);
     if (!scope) throw Error('Elige una categoría para eliminar.');
-    return transaction(() => {
+    const apply=() => {
       const ids = new Set(all('library').filter((item) => item.type === scope).map((item) => item.id));
       for (const id of ids) {
         remove('library', id);
         remove('pending', id);
         remove('config','online-cover:' + id);
         remove('config','launch:' + id);
+        remove('config','session:'+id);
+        remove('config','parts:'+id);
       }
       for (const list of all('lists')) {
         const items = list.items.filter((id) => !ids.has(id));
@@ -254,7 +279,8 @@ function openStore(path) {
         db.prepare('DELETE FROM pending WHERE id GLOB ?').run(scope + ':mal:*');
       }
       return ids.size;
-    });
+    };
+    return nested?apply():transaction(apply);
   }
 
   function backup(category = '') {
@@ -268,7 +294,7 @@ function openStore(path) {
       library, lists:scope ? scopedLists(all('lists'),ids) : all('lists'),
       pending:all('pending').filter((entry) => entry.account && ids.has(entry.id)) };
   }
-  function restore(value, category = '') {
+  function restore(value, category = '', mode='merge') {
     if (![1,2].includes(value?.schema) || !Array.isArray(value.library) || !Array.isArray(value.lists) || value.library.length > 100000 || value.lists.length > 5000) {
       throw Error('Formato de respaldo incompatible.');
     }
@@ -277,36 +303,50 @@ function openStore(path) {
     const requested = categoryScope(category);
     if (storedCategory && requested && storedCategory !== requested) throw Error('El respaldo corresponde a otra categoría.');
     const scope = storedCategory || requested;
+    if(!['merge','missing','replace'].includes(mode))throw Error('Modo inválido.');
     const items = value.library.filter((item) => !scope || item?.type === scope)
       .map((item) => itemFrom({ ...item, progress:item?.episodeCounts,
         copies:Array.isArray(item?.copies) ? item.copies.map((copy) => copy && { ...copy, installed:false }) : [],
       }));
     const ids = new Set(items.map((item) => item.id));
+    if(ids.size!==items.length)throw Error('Hay identificadores repetidos en el respaldo.');
     const parsedLists = value.lists.map(listFrom);
     const lists = scope ? scopedLists(parsedLists,ids) : parsedLists;
     const malIds = new Set(items.filter((item) => item.provider === 'mal').map((item) => item.id));
     return transaction(() => {
+      if(mode==='replace') {
+        if(!scope)throw Error('Elige una categoría para reemplazar.');
+        clearCategory(scope,true);
+      }
+      const skipped=new Set();
+      let applied=0;
       for (const item of items) {
-        const existing = scope && get('library',item.id);
-        if (existing && existing.type !== scope) throw Error('Una ficha del respaldo usa un identificador de otra categoría.');
+        const existing = get('library',item.id);
+        if(mode==='missing'&&existing){skipped.add(item.id);continue;}
+        applied++;
+        if (existing && existing.type !== item.type) throw Error('Una ficha del respaldo usa un identificador de otra categoría.');
         saveItem(item,false);
       }
       for (const list of lists) {
-        const existing = scope && get('lists',list.id);
+        const existing = (scope||mode==='missing') && get('lists',list.id);
         saveList(existing ? { ...existing, items:[...existing.items,...list.items] } : list);
       }
-      if (!scope && value.settings && typeof value.settings === 'object') saveSettings(value.settings);
+      if (mode!=='missing' && !scope && value.settings && typeof value.settings === 'object') saveSettings(value.settings);
       if (Array.isArray(value.pending)) {
-        for (const change of value.pending.slice(0, 5000)) {
-          if (change?.account && malIds.has(change.id)) {
-            put('pending', key(change.id), { id: key(change.id), account: key(change.account), base: change.base || {} });
+        for (const change of value.pending) {
+          if (change?.account && malIds.has(change.id) && !skipped.has(change.id)) {
+            const fields=['watched','chaptersRead','volumesRead','status','score'];
+            const clean=obj=>Object.fromEntries(fields.filter(f=>typeof obj?.[f]==='string'||Number.isFinite(obj?.[f])).map(f=>[f,obj[f]]));
+            const conflict=Array.isArray(change.conflict)?change.conflict.filter(f=>fields.includes(f)&&change.remote?.[f]!=null):[];
+            put('pending', key(change.id), {id:key(change.id),account:key(change.account),base:clean(change.base),
+              ...(conflict.length?{conflict,remote:clean(change.remote)}:{})});
           }
         }
       }
-      return { items: items.length, lists: lists.length };
+      return { items: applied, lists: lists.length };
     });
   }
-  return { db, get, all, put, remove, transaction, saveItem, saveList, settings, saveSettings, cacheGet, cacheSave, playniteImport, heroniteImport, clearCategory, backup, restore };
+  return { db, catalog, get, all, put, remove, transaction, saveItem, saveList, settings, saveSettings, cacheGet, cacheSave, playniteImport, heroniteImport, clearCategory, backup, restore };
 }
 
 function gameCopyPrefix(provider, libraryId) {

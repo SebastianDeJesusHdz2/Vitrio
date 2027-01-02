@@ -3,6 +3,7 @@ name: Compilar y publicar Vitrio
 on:
   push:
     tags: ['v*']
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -88,5 +89,6 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --verify-tag --title "Vitrio $version" --notes "Incluye instaladores x64 de Windows y Linux y el puente de Playnite 10. Consulta el README para ver los cambios y las instrucciones."
+            notes="$(grep -F -m1 -- "- **$version**" README.md)"
+            gh release create "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --verify-tag --title "Vitrio $version" --notes "$notes"
           fi

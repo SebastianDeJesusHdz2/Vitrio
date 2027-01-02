@@ -377,7 +377,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     const fields = progressFields(kind);
     const pendingHere = (entry) => entry.account === current.id && entry.id.startsWith(type + ':mal:');
     const last = store.get('config', syncKey(type));
-    const hasPending = force && store.all('pending').some((entry) => pendingHere(entry) && !entry.conflict);
+    const hasPending = store.all('pending').some((entry) => pendingHere(entry) && !entry.conflict);
     if (!review && !repair && !hasPending && last?.account === current.id && Date.now() - last.at < (force ? 60000 : 6 * hour)) return { unchanged: true };
     const remote = new Map();
     let offset = 0;
@@ -403,7 +403,9 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     assertAccount();
     store.transaction(() => {
       for (const [id, value] of remote) {
+        if(store.get('config','trash:'+id))continue;
         const queued = store.get('pending', id);
+        if(queued && queued.account!==current.id)continue;
         const local = store.get('library', id);
         const changedHere = queued?.account === current.id && local;
         store.saveItem({ ...value.item,
@@ -436,11 +438,12 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
       }
       assertAccount();
       const latest = store.get('library', item.id);
+      if(!latest || store.get('pending',item.id)?.account!==current.id)continue;
       const changedDuringSend = fields.some((field) => latest?.[field] !== item[field]);
       if (changedDuringSend) {
         store.put('pending', item.id, { id: item.id, account: current.id, base: effective });
       } else {
-        store.saveItem({ ...item, ...effective });
+        store.saveItem({ ...latest, ...effective });
         store.remove('pending', item.id);
       }
       store.put('config', 'malItem:' + current.id + ':' + item.id, effective);
@@ -459,14 +462,19 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
     if (!syncRunning.has(type)) syncRunning.set(type,doSync(force,type,false,repair).finally(() => syncRunning.delete(type)));
     return syncRunning.get(type);
   }
-  function resolveConflict(id, choice) {
+  function resolveConflict(id, choice, field) {
     const current = account();
     const queued = store.get('pending', id);
     const item = store.get('library', id);
     if (!queued?.remote || !item || queued.account !== current?.id) throw Error('Conflicto no disponible.');
     if (!['local','remote'].includes(choice)) throw Error('Selección inválida.');
-    if (choice === 'remote') store.saveItem({ ...item, ...Object.fromEntries(queued.conflict.map((field) => [field, queued.remote[field]])) });
-    store.put('pending', id, { id, account: queued.account, base: { ...queued.base, ...Object.fromEntries(queued.conflict.map((field) => [field, queued.remote[field]])) } });
+    const selected=queued.conflict.filter(name=>!field||field===name);
+    if(!selected.length)throw Error('Campo no disponible.');
+    const remaining=queued.conflict.filter(name=>!selected.includes(name));
+    const values=Object.fromEntries(selected.map(name=>[name,queued.remote[name]]));
+    if(choice==='remote')store.saveItem({...item,...values});
+    store.put('pending',id,{id,account:queued.account,base:{...queued.base,...values},
+      ...(remaining.length?{remote:queued.remote,conflict:remaining}:{})});
     store.remove('config', syncKey(item.type));
   }
   return { review:(type)=> {
