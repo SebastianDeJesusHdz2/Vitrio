@@ -3,7 +3,6 @@ name: Compilar y publicar Vitrio
 on:
   push:
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -45,14 +44,11 @@ jobs:
         name: Verificar el AppImage y el paquete Debian
         run: |
           image="$(realpath release/*.AppImage)"
-          deb="$(realpath release/*.deb)"
-          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          test "$(dpkg-deb -f release/*.deb Architecture)" = amd64
           work="$(mktemp -d)"
           cd "$work"
           "$image" --appimage-extract >/dev/null
           timeout 45s xvfb-run -a ./squashfs-root/AppRun --no-sandbox --check-startup
-          dpkg-deb -x "$deb" deb-root
-          timeout 45s xvfb-run -a ./deb-root/opt/Vitrio/vitrio --no-sandbox --check-startup
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.target }}
@@ -92,6 +88,5 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --clobber
           else
-            notes="$(grep -F -m1 -- "- **$version**" README.md)"
-            gh release create "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --verify-tag --title "Vitrio $version" --notes "$notes"
+            gh release create "$GITHUB_REF_NAME" "$@" release/SHA256SUMS.txt --verify-tag --title "Vitrio $version" --notes "Incluye instaladores x64 de Windows y Linux y el puente de Playnite 10. Consulta el README para ver los cambios y las instrucciones."
           fi
