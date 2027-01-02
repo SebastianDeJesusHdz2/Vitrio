@@ -53,6 +53,7 @@ function itemFrom(raw) {
     year: Math.max(0, Math.min(3000, Number(raw.year) || 0)),
     status: statuses.includes(raw.status) ? raw.status : 'pending',
     score: Math.max(0, Math.min(10, Math.floor(Number(raw.score) || 0))),
+    ...(['anime','series'].includes(raw.type)?{aired:number(raw.aired),newEpisodes:raw.newEpisodes===true}:{}),
     watched: Math.max(0, Math.floor(Number(raw.watched) || 0)),
     total: Math.max(0, Math.floor(Number(raw.total) || 0)),
     episodes: Array.isArray(raw.episodes) ? unique(raw.episodes).slice(0, 100000) : [],
@@ -177,6 +178,7 @@ function openStore(path) {
     if(Array.isArray(input.rules))current.rules=input.rules.slice(0,100).filter(r=>r?.name&&r?.query).map(r=>({
       name:stripText(r.name,80),query:stripText(r.query,500),pin:r.pin===true,sort:stripText(r.sort,24)
     }));
+    if(typeof input.autoEpisodes==='boolean')current.autoEpisodes=input.autoEpisodes;
     if (typeof input.offline === 'boolean') current.offline = input.offline;
     if (Array.isArray(input.hiddenTabs)) current.hiddenTabs = types.filter((type) => input.hiddenTabs.includes(type));
     return put('config', 'settings', current);

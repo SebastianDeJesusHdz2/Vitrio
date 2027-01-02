@@ -23,7 +23,7 @@ function catalogSelection(backup, listId = '') {
 
 function itemDetails(item) {
   const reading = item.type === 'manga' || item.type === 'book';
-  const status = reading ? ({ pending:'Por leer', watching:'Leyendo', finished:'Terminado' }[item.status] || statuses[item.status]) : statuses[item.status];
+  const status = item.type==='movie'?({pending:'Por ver',watching:'Viendo',finished:'Vista'}[item.status]||statuses[item.status]):reading ? ({ pending:'Por leer', watching:'Leyendo', finished:'Terminado' }[item.status] || statuses[item.status]) : statuses[item.status];
   const editions = [...new Set(item.copies.filter((copy) => !copy.missing).map((copy) => copy.source).filter(Boolean))];
   return [
     item.authors?.join(', '), item.year, item.type === 'game' ? editions.join(' · ') : status, item.score ? item.score + '/10' : '',

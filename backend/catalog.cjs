@@ -48,7 +48,10 @@ function catalogIndex(db){
       INSERT INTO revisions VALUES(new.type,1) ON CONFLICT(type) DO UPDATE SET revision=revision+1; END;
     CREATE TEMP TRIGGER revision_delete AFTER DELETE ON cards BEGIN
       INSERT INTO revisions VALUES(old.type,1) ON CONFLICT(type) DO UPDATE SET revision=revision+1; END;
-    CREATE TEMP TRIGGER revision_update AFTER UPDATE ON cards BEGIN
+    CREATE TEMP TRIGGER revision_update AFTER UPDATE ON cards
+      WHEN old.title IS NOT new.title OR old.type IS NOT new.type OR old.archived IS NOT new.archived
+        OR old.data->'franchise' IS NOT new.data->'franchise' OR old.data->'copies' IS NOT new.data->'copies'
+      BEGIN
       INSERT INTO revisions VALUES(old.type,1) ON CONFLICT(type) DO UPDATE SET revision=revision+1;
       INSERT INTO revisions VALUES(new.type,1) ON CONFLICT(type) DO UPDATE SET revision=revision+1; END;`);
   const order=new Map(),collator=new Intl.Collator('es',{numeric:true,sensitivity:'base'});

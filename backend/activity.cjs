@@ -9,7 +9,7 @@ function amount(item){
 function record(item,previous){
   const at=Date.now();
   const history=previous?.history||[];
-  const units=amount(item)-(previous?.cycle===item.cycle?amount(previous):0);
+  const units=amount(item)-((previous?.cycle||0)===(item.cycle||0)?amount(previous):0);
   return {...item,touched:at,history:units>0?[...history,{at,units}]:history};
 }
 function advance(store,api,id){
@@ -19,7 +19,7 @@ function advance(store,api,id){
   const total=item[{book:'totalPages',anime:'total',manga:'totalChapters'}[item.type]];
   const value=item[field]+1;
   if(total&&value>total)return item;
-  const saved=store.saveItem(record({...item,[field]:value,status:value===total?'finished':'watching'},item));
+  const saved=store.saveItem(record({...item,[field]:value,newEpisodes:false,status:value===total?'finished':'watching'},item));
   api.saveProgress(saved,item);
   return saved;
 }

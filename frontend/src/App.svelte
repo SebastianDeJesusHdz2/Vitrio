@@ -11,13 +11,14 @@
  import {icons} from './icons.js';
  import art from './demo-art.png';
  import {convertOffer} from './currency.mjs';
- import {isWatched,markThrough,seriesProgress,toggleEpisode} from './series-progress.mjs';
+ import {released,isWatched,markThrough,seriesProgress,toggleEpisode} from './series-progress.mjs';
  const nav=[['game','Videojuegos','Tu colección y precios de juegos.'],['anime','Anime','Tu lista, tus episodios y calificaciones.'],['manga','Manga','Tu colección, capítulos y volúmenes leídos.'],['movie','Cine','Tus películas vistas, pendientes y listas.'],['series','Series','Tu progreso por temporada.'],['book','Libros','Tus lecturas, ediciones y listas.']];
  const states={pending:'Pendiente',watching:'En curso',finished:'Terminada',on_hold:'En pausa',dropped:'Abandonada'};
  const reading={pending:'Por leer',watching:'Leyendo',finished:'Terminado',on_hold:'En pausa',dropped:'Abandonado'};
  const malType=type=>['anime','manga'].includes(type);
  const listType=type=>nav.some(row=>row[0]===type);
- const stateOptions=type=>Object.entries(['manga','book'].includes(type)?reading:states).slice(0,['anime','manga','book'].includes(type)?5:3);
+ const labels=type=>type==='movie'?{pending:'Por ver',watching:'Viendo',finished:'Vista'}:type==='game'?{pending:'Por jugar',watching:'Jugando',finished:'Completado'}:['manga','book'].includes(type)?reading:states;
+ const stateOptions=type=>Object.entries(labels(type)).slice(0,['anime','manga','book'].includes(type)?5:3);
  const providers={googlebooks:'Google Books',mal:'MyAnimeList',tmdb:'TMDB',omdb:'OMDb',tvmaze:'TVmaze',prices:'SuperDuperBundle',cheapshark:'CheapShark',exchange:'Frankfurter',igdb:'IGDB',openlibrary:'Open Library'};
  const keys=[['googlebooks','Google Books · Clave opcional','API key','https://console.cloud.google.com/apis/credentials'],['malClient','MyAnimeList · ID de cliente','Client ID','https://myanimelist.net/apiconfig'],['malSecret','MyAnimeList · Secreto de cliente','Client Secret','https://myanimelist.net/apiconfig'],['tmdb','TMDB','Token de lectura','https://www.themoviedb.org/settings/api'],['omdb','OMDb','Clave de OMDb','https://www.omdbapi.com/apikey.aspx'],['igdbClient','IGDB · ID de cliente','Client ID de Twitch','https://dev.twitch.tv/console/apps'],['igdbSecret','IGDB · Secreto de cliente','Client Secret de Twitch','https://dev.twitch.tv/console/apps']];
  const colors=[['mint','Menta','#a4ebbc'],['orchid','Orquídea','#c5afff'],['amber','Ámbar','#f0c77a'],['ocean','Océano','#8acff1'],['rose','Rosa arcilla','#f0aeb1'],['slate','Azul tinta','#aabefb'],['coral','Coral','#ffa88a'],['lime','Lima','#cee78b'],['teal','Turquesa','#77e2d6'],['ruby','Rubí','#fb9fb3'],['copper','Cobre','#eaba94'],['lavender','Lavanda','#dfb8ee'],['olive','Verde oliva','#c5d187'],['fuchsia','Fucsia','#ff9fd9'],['electric','Azul eléctrico','#a0baff']];
@@ -243,15 +244,89 @@
   try{await Promise.all(Array.from({length:4},worker));report=await call('cover-report');}
   finally{pendingCount=0;}
  }
+ let finishing=$state(false),finishError=$state(''),ratingItem=$state(null),ratingMenu;
+ const rotate=(n,d)=>((n||0)+d+11)%11;
+ async function changeStatus(status){
+   const item=edit;
+   finishError='';
+   if(status!=='finished'||!['anime','series'].includes(item.type)){
+     item.status=status;item.newEpisodes=false;item.finishRequested=false;return;
+   }
+   finishing=true;
+   try{
+     const result=await call('complete-preview',$state.snapshot(item));
+     if(edit!==item)return;
+     for(const key of ['watched','episodeCounts','episodeOmissions','episodes','lastWatchedSeason','total','aired','status','newEpisodes'])
+       if(key in result)item[key]=result[key];
+     item.finishRequested=true;
+     if(item.type==='series'&&seasonOptions.some(x=>x.number===item.lastWatchedSeason))void selectSeason(item.lastWatchedSeason);
+   }catch(error){
+     if(edit===item){
+       finishError=error.message;
+       const select=document.querySelector('.sheet select[aria-label="Estado"]');
+       if(select)select.value=item.status;
+     }
+   }finally{if(edit===item)finishing=false;}
+ }
+ function quickScore(score){
+   const {id,type}=ratingItem;
+   ratingMenu.hidePopover();
+   run('Calificando',async()=>{
+     await call('score-set',{id,score});
+     const row=db.items.find(item=>item.id===id);
+     if(row)row.score=score;
+     if(edit?.id===id)edit.score=score;
+     schedule(type);
+     if(db.pagination||type==='anime'||type==='manga')await load();
+     toast(score?'Nota guardada · '+score+'/10':'Nota eliminada');
+   });
+ }
+ function checkEpisodes(type){
+   run('Buscando episodios',async()=>{
+     const r=await call('check-releases',type);
+     if(r.changed)await load();
+     toast(r.offline?'Desactiva el modo local para consultar estrenos.':r.checked+' revisadas · '+r.changed+' vuelven a En curso'+(r.failed?' · '+r.failed+' consultas fallidas':''),!!r.failed);
+   });
+ }
+ async function annual(){
+   navigate('stats');await tick();
+   document.querySelector('#annual')?.scrollIntoView({block:'start'});
+ }
+ onMount(()=>{
+   const wheel=e=>{
+     if(e.ctrlKey||e.metaKey||!e.deltaY||e.defaultPrevented)return;
+     const rating=e.target.closest('[data-rating]');
+     const input=rating?.querySelector('input')||e.target.closest('input[type=number],input[type=range],select');
+     if(!input||input.disabled||input.readOnly||input.multiple)return;
+     e.preventDefault();
+     const d=e.deltaY<0?1:-1,before=input.value;
+     if(rating)edit.score=rotate(edit.score,d);
+     else if(input.tagName==='SELECT'){
+       let i=input.selectedIndex-d;
+       while(input.options[i]?.disabled)i-=d;
+       if(input.options[i])input.selectedIndex=i;
+     }else if(input.step!=='any')d===1?input.stepUp():input.stepDown();
+     if(before!==input.value)for(const name of ['input','change'])input.dispatchEvent(new Event(name,{bubbles:true}));
+   };
+   document.addEventListener('wheel',wheel,{passive:false});
+   return ()=>document.removeEventListener('wheel',wheel);
+ });
  function keyboard(event){
+  if(edit&&event.ctrlKey&&event.key.toLowerCase()==='s'){
+    event.preventDefault();if(!finishing&&!busy)document.querySelector('.sheet form')?.requestSubmit();return;
+  }
+  if(edit&&event.target.matches?.('[data-score]')&&['ArrowUp','ArrowDown'].includes(event.key)){
+    event.preventDefault();edit.score=rotate(edit.score,event.key==='ArrowUp'?1:-1);return;
+  }
   if(consoleMode)return;
   if(event.key==='Escape'){
+   if(ratingMenu?.matches(':popover-open'))return;
    if(panel)panel='';
    else if(edit||modal)close();
    else if(focusMode)toggleFocus();
    else {picking=false;selected=[];}
   }
-  if(edit||modal)return;
+  if(edit||modal||ratingMenu?.matches(':popover-open'))return;
   if(event.ctrlKey&&event.key.toLowerCase()==='k'){event.preventDefault();changePanel('search');}
   if(event.key==='F11'){event.preventDefault();toggleFocus();}
  }
@@ -413,6 +488,8 @@
   targetId='';
   edit={type:page,preferredLauncher:'auto',purchaseCurrency:db.settings.currency,title:query.trim(),status:'pending',year:0,score:0,episodes:[],episodeCounts:{},episodeOmissions:[],manualSeasons:{},
    authors:[],pagesRead:0,totalPages:0,chaptersRead:0,volumesRead:0,...value};
+  finishing=false;finishError='';
+  if(!value.id&&edit.type==='movie')edit.status='finished';
   partNumber=(edit.type==='manga'?edit.volumesRead:edit.watched)||0;
   partNumber++;
   partFiles={};
@@ -422,8 +499,10 @@
   bookEditions=null;gameMatches=null;
   if(edit.type==='series')void loadSeries();
  }
- function save(){run('Guardando',async()=>{
-  const draft=$state.snapshot(edit);
+ function save(){
+  if(finishing)return;
+  const draft=$state.snapshot(edit),original=edit;
+  run('Guardando',async()=>{
   if(draft.type==='game'&&draft.id&&draft.steamId!==db.items.find(x=>x.id===draft.id)?.steamId)delete learnedCovers[draft.id];
   const saved=await call('item-save',draft);
   const exists=db.items.some(item=>item.id===saved.id);
@@ -431,7 +510,7 @@
   if(!exists&&page===saved.type&&(!malType(page)||!result)){
    query='';filter='';listId='';clearSearch();
   }
-  close();toast('Ficha guardada');
+  if(edit===original)close();toast('Ficha guardada');
   if(db.pagination||saved.provider==='mal'||saved.type==='game')await load();
   if(saved.type==='game')queueCover(saved);
   if(saved.provider==='mal')schedule(saved.type);
@@ -564,7 +643,7 @@
  }
  function markSeries(only){
   if(!episodes?.some(ep=>ep.number===episodeChoice))return;
-  if(only){try{toggleEpisode(edit,season,episodeChoice);}catch(error){toast(error.message,true);}return;}
+  if(only){try{toggleEpisode(edit,season,episodeChoice);edit.newEpisodes=false;edit.status='watching';}catch(error){toast(error.message,true);}return;}
   run('Marcando episodios',async()=>{
    const ficha=edit, current=season, chosen=episodeChoice;
    const rows=[];
@@ -573,9 +652,9 @@
     if(edit!==ficha)return;
     if(!list.length||(option.number<current&&Number.isInteger(option.count)&&option.count>list.length))
      throw Error('Faltan episodios de la temporada '+option.number+'. Puedes marcar solo el episodio elegido.');
-    rows.push({number:option.number,episodes:list});
+    rows.push({number:option.number,episodes:list.filter(ep=>released(ep))});
    }
-   markThrough(ficha,rows,current,chosen);
+   markThrough(ficha,rows,current,chosen);ficha.newEpisodes=false;ficha.status='watching';
   });
  }
  function configureSeasons(){
@@ -587,7 +666,7 @@
   if(!Number.isInteger(manualCount)||manualCount<1||manualCount>150)return;
   const rows=Array.from({length:manualCount},(_,i)=>[i+1,manualDraft[i+1]]);
   if(rows.some(([,count])=>!Number.isInteger(count)||count<1||count>5000)){toast('Indica cuántos episodios tiene cada temporada.',true);return;}
-  edit.manualSeasons=Object.fromEntries(rows);
+  edit.manualSeasons=Object.fromEntries(rows);finishError='';
   configuringSeasons=false;void loadSeries();
  }
  function readEditions(){run('Buscando ediciones',async()=>{const ficha=edit;const response=await call('book-editions',ficha.workId);if(edit===ficha)bookEditions=response.data;});}
@@ -610,6 +689,8 @@
    {#each visibleNav as [id,label]}<button class:active={page===id} aria-current={page===id?'page':undefined} title={label} onclick={()=>navigate(id)}><span class="icon">{@html svg(id)}</span><span>{label}</span></button>{/each}
    <button class:active={page==='collections'} onclick={()=>navigate('collections')}><span>{@html svg('list')}</span>Colecciones</button>
    <button class:active={page==='calendar'} onclick={()=>navigate('calendar')}>{@html svg('calendar')} <span>Calendario</span></button>
+   <button title="Modo consola" onclick={()=>{navigate('game');switchConsole();}}>{@html svg('game')} <span>Modo consola</span></button>
+   <button title="Resumen anual" onclick={annual}>{@html svg('calendar')} <span>Resumen anual</span></button>
    <button class:active={page==='stats'} onclick={()=>navigate('stats')}>{@html svg('stats')} <span>Estadísticas</span></button>
   </nav>
   <button class="settings-link" class:active={page==='settings'} aria-current={page==='settings'?'page':undefined} onclick={()=>openSettings()}><span class="icon">{@html svg('settings')}</span><span>Configuración</span></button>
@@ -627,7 +708,7 @@
     <section class="page-head">
      <div><h1>{section[1]}</h1><p>{section[2]}</p></div>
      <div class="actions">
-      {#if page==='game'}<button class="secondary" onclick={switchConsole}>Modo consola</button>{/if}
+      {#if ['series','anime'].includes(page)}<button class="secondary" disabled={!!busy} onclick={()=>checkEpisodes(page)}>Buscar episodios nuevos</button>{/if}
       {#if page==='game'||malType(page)}<button class="primary" onclick={()=>open()}>+ Nueva ficha</button>{/if}
       {#if db.capture}<span class="badge">Colección de ejemplo</span>{:else if db.settings.offline}<span class="badge">Modo local</span>{/if}
       {#if !malType(page)}<button class="secondary" onclick={()=>page==='game'?changePanel('connect'):open()}><span class="icon">{@html svg(page==='game'?'link':'plus')}</span>{page==='game'?'Bibliotecas':'Agregar título'}</button>{/if}
@@ -772,8 +853,9 @@
         {/if}
         {#if page==='game'&&item.installedSources?.length}<small class="installed-badge">Instalado</small>{/if}
        </div>
-       <div class="card-text"><h3>{item.title}</h3><p>{page==='game'?[...new Set(item.copies.filter(c=>!c.missing).map(c=>c.source))].join(' · ')||'Sin copia activa':(page==='manga'||page==='book'?reading:states)[item.status]}{item.year?' · '+item.year:''}</p>{#if view==='detail'||view==='table'}<small>★ {item.score||'—'} / 10 · {item.type==='game'?item.playMinutes+' min':percent(item)+'%'} · {date(item.touched)}</small>{/if}{#if view==='detail'}<p>{(details[item.id]||'').slice(0,180)}</p>{/if}</div>
+       <div class="card-text">{#if item.newEpisodes}<strong class="kind">Nuevos episodios</strong>{/if}<h3>{item.title}</h3><p>{page==='game'?[...new Set(item.copies.filter(c=>!c.missing).map(c=>c.source))].join(' · ')||'Sin copia activa':labels(page)[item.status]}{item.year?' · '+item.year:''}</p>{#if view==='detail'||view==='table'}<small>★ {item.score||'—'} / 10 · {item.type==='game'?item.playMinutes+' min':percent(item)+'%'} · {date(item.touched)}</small>{/if}{#if view==='detail'}<p>{(details[item.id]||'').slice(0,180)}</p>{/if}</div>
       </button>
+      {#if !picking}<button class="rate-card" aria-label={'Calificar '+item.title} onclick={()=>{ratingItem=item;ratingMenu.showPopover();}}>★ {item.score||'Calificar'}</button>{/if}
       {#if page==='game'}<button class="star" class:marked={item.favorite} aria-label={(item.favorite?'Quitar favorito ':'Marcar favorito ')+item.title} aria-pressed={item.favorite} onclick={()=>fav(item)}>{@html svg('star')}</button>{/if}
       {#if !picking}
        {#if page==='game'}
@@ -807,7 +889,7 @@
 {#snippet tile(item)}
  <button class="minirow" onclick={()=>openFromHub(item)}>
   {#if posterSrc(item)}<img src={posterSrc(item)} alt="" loading="lazy">{:else}<span class="tile">{@html svg(item.type)}</span>{/if}
-  <span><strong>{item.title}</strong><small>{nav.find(row=>row[0]===item.type)?.[1]} · {item.year||states[item.status]}</small></span>
+  <span><strong>{item.title}</strong><small>{nav.find(row=>row[0]===item.type)?.[1]} · {item.year||labels(item.type)[item.status]}</small></span>
  </button>
 {/snippet}
 {#snippet dashboard()}
@@ -827,6 +909,13 @@
     {/each}
    </div>
    {#if page==='home'}
+    <div class="actions shortcuts">
+     <button class="secondary" onclick={()=>{navigate('game');switchConsole();}}>Modo consola</button>
+     <button class="secondary" onclick={annual}>Resumen anual</button>
+     <button class="secondary" onclick={()=>openSettings('maintenance')}>Mantenimiento</button>
+     <button class="secondary" onclick={()=>openSettings('libraries')}>Importar bibliotecas</button>
+     <button class="secondary" onclick={openExport}>Exportar colección</button>
+    </div>
     {#each db.interrupted||[] as s}
      <section class="panel"><h2>Sesión interrumpida · {db.items.find(item=>item.id===s.id)?.title}</h2>
       <label>Minutos desde {date(s.start)}<input type="number" min="0" max="100000" bind:value={sessionMinutes[s.id]}></label>
@@ -841,6 +930,7 @@
      {#if rows.length&&(!db.settings.blocks||db.settings.blocks.includes(title))}<h2>{title}</h2><div class="minirows">{#each rows.slice(0,8) as item}{@render tile(item)}{/each}</div>{/if}
     {/each}
    {:else}
+    <div id="annual"></div>
     <Annual {call} items={activeItems} goal={db.settings.goal||12} {setting}/>
     <section class="panel"><h2>Actividad acumulada</h2>
      {#each [['Minutos de juego','playMinutes'],['Sesiones de juego','sessions'],['Episodios de anime','watched'],['Capítulos de manga','chaptersRead'],['Páginas leídas','pagesRead']] as [label,field]}
@@ -1011,6 +1101,7 @@
      <div class="actions"><button class="small" disabled={!!busy||!keys.some(([key])=>db.configured[key])} onclick={()=>modal='keys-export'}>Exportar claves</button>
      <button class="small" disabled={!!busy} onclick={()=>modal='keys-import'}>Importar claves</button></div>
     </div>
+    <div class="row"><div><strong>Detectar episodios nuevos</strong><small>Consulta TVmaze, TMDB y AniList por identificador cada 6 horas mientras Vitrio esté abierto. Se respeta el modo local.</small></div><button class="small" onclick={()=>setting({autoEpisodes:db.settings.autoEpisodes===false})}>{db.settings.autoEpisodes===false?'Desactivado':'Activado'}</button></div>
     <div class="row"><strong>Consultas externas</strong><button class="small" onclick={()=>setting({offline:!db.settings.offline})}>{db.settings.offline?'Desactivadas':'Activadas'}</button></div>
    </section>
    <section class="panel">
@@ -1037,57 +1128,64 @@
 {/snippet}
 
 {#snippet dialogs()}
+ <div class="score-menu" popover="auto" bind:this={ratingMenu}>
+  {#if ratingItem}<h3>{ratingItem.title}</h3><p>Calificación · 0 quita la nota</p>
+   <div class="scale">{#each Array.from({length:11},(_,i)=>i) as n}<button class:chosen={n===ratingItem.score} onclick={()=>quickScore(n)}>{n}</button>{/each}</div>
+  {/if}
+ </div>
  {#if edit||modal}
-  <div class="overlay" role="presentation">
-   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-heading">
+  <div class="overlay" role="presentation" onpointerdown={e=>{if(edit&&e.target===e.currentTarget&&e.button===0)close();}}>
+   <div class="dialog" class:sheet={!!edit} role="dialog" aria-modal="true" aria-labelledby="dialog-heading">
     <div class="split"><h2 id="dialog-heading">{edit?(edit.id?'Editar ficha':'Agregar a mi biblioteca'):modal==='export'?'Exportar colección':modal==='restore'?'Restaurar respaldo':modal==='clear-category'?'Eliminar '+nav.find(([id])=>id===clearCategory)?.[1]:modal==='keys-export'?'Exportar claves de API':modal==='keys-import'?'Importar claves de API':modal==='credits'?'Fuentes y atribuciones':modal==='rename'?'Editar lista':'Nueva lista'}</h2><button class="close" aria-label="Cerrar" onclick={close}>×</button></div>
     {#if edit}
      <form onsubmit={e=>{e.preventDefault();save();}}>
-      {#if edit.id}
-       <div class="item-header">
-        {#if posterSrc(edit)}<img src={posterSrc(edit)} alt="">{/if}
-        <div><h2>{edit.title}</h2>
-         {#if edit.aliases?.length}<small>{edit.aliases.join(' · ')}</small>{/if}
-         {#if edit.type==='game'}<small>{edit.sessions||0} sesiones · {edit.playMinutes||0} min · {date(edit.lastPlayed)}</small>{/if}
-         <div class="actions">
-          {#if edit.type==='game'&&!edit.running&&db.windows&&playniteCopy(edit)}<button type="button" class="small" onclick={()=>play(edit,'playnite')}>Iniciar con Playnite</button>{/if}
-          {#if edit.type==='game'&&(edit.steamId||edit.linkedFile||edit.running)}
-           <button type="button" class="primary" onclick={()=>play(edit)}>{edit.running?'Finalizar sesión':'▶ Jugar'}</button>
-           {#if !edit.running&&edit.steamId&&edit.linkedFile}<button type="button" class="small" onclick={()=>play(edit,true)}>Jugar con Steam</button>{/if}
-          {:else if edit.linkedFile}<button type="button" class="primary" onclick={()=>run('Abriendo',()=>call('open-media',edit.id))}>Abrir archivo</button>{/if}
-          <button type="button" class="small" onclick={()=>bindFile(edit)}>{edit.linkedFile?'Cambiar vínculo':edit.type==='game'?'Vincular ejecutable':'Vincular archivo'}</button>
-          {#if edit.linkedFile}<button type="button" class="text" onclick={()=>bindFile(edit,true)}>Desvincular</button>{/if}
-         </div>
-         {#if edit.linkedFile}<small>{edit.linkedFile}</small>{/if}
+
+      <div class="sheet-body">
+       <div class="identity">
+        <strong class="kind">{nav.find(row=>row[0]===edit.type)?.[1]}</strong>
+        {#if posterSrc(edit)}<img class="sheet-cover" src={posterSrc(edit)} alt="">{/if}
+      <label>Título<input required maxlength="300" bind:value={edit.title} readonly={['playnite','heronite'].includes(edit.provider)}></label>
+
+        <div class="sheet-row">
+         <label>Estado<select aria-label="Estado" value={edit.status} disabled={finishing} onchange={e=>changeStatus(e.currentTarget.value)}>{#each stateOptions(edit.type) as [id,label]}<option value={id}>{label}</option>{/each}</select></label>
+         <label>Año<input type="number" min="0" max="3000" bind:value={edit.year}></label>
+        </div>
+        {#if finishing}<p role="status">Comprobando estrenos…</p>{/if}
+        {#if finishError}<p role="alert">{finishError}</p>{/if}
+        <div class="rating" data-rating>
+         <label>Calificación<input type="number" min="0" max="10" data-score bind:value={edit.score}></label>
+         <div><button type="button" aria-label="Subir nota" onclick={()=>edit.score=rotate(edit.score,1)}>▲</button><button type="button" aria-label="Bajar nota" onclick={()=>edit.score=rotate(edit.score,-1)}>▼</button></div>
+        </div>
+        <div class="scale">{#each Array.from({length:11},(_,i)=>i) as n}
+          <button type="button" class:chosen={n===(edit.score||0)} aria-pressed={n===(edit.score||0)} title={n?n+' de 10':'Sin nota'} onclick={()=>edit.score=n}>{n}</button>
+        {/each}</div>
+        <small>0 = sin nota · Usa la rueda o las flechas</small>
+        <div class="actions"><label class="check"><input type="checkbox" bind:checked={edit.favorite}>Favorito</label>
+       <label class="check"><input type="checkbox" bind:checked={edit.wishlist}>Lista de deseos</label>
         </div>
        </div>
-      {/if}
-      {#if edit.type==='game'&&edit.id&&db.linux}
-       <details class="extra3"><summary>Elegir lanzador de Linux</summary>
-        <div class="actions"><select aria-label="Lanzador" bind:value={launcher}>
-         <option value="flatpak">Flatpak</option><option value="lutris">Lutris</option><option value="heroic">Heroic</option>
-        </select><input aria-label="ID de juego" bind:value={targetId} placeholder={launcher==='flatpak'?'org.ejemplo.Juego':launcher==='lutris'?'ID numérico':'legendary/ID del juego'}>
-        <button class="small" type="button" disabled={!targetId.trim()} onclick={bindLauncher}>Vincular</button></div>
-        <small>Reemplaza el vínculo local de esta ficha. Para Heroic usa legendary/ID, gog/ID o nile/ID.</small>
-       </details>
-      {/if}
-      <details class="extra3"><summary>Organización, estreno y etiquetas</summary>
-       <div class="input-group"><label>Franquicia<input maxlength="120" bind:value={edit.franchise}></label><label>Estreno<input type="date" bind:value={edit.releaseDate}></label></div>
-       <label>Etiquetas separadas por comas<input value={(edit.tags||[]).join(', ')} onchange={e=>edit.tags=e.currentTarget.value.split(',').map(x=>x.trim()).filter(Boolean)}></label>
-       <label>Otros títulos<input value={(edit.aliases||[]).join(', ')} onchange={e=>edit.aliases=e.currentTarget.value.split(',').map(x=>x.trim()).filter(Boolean)}></label>
-       {#if edit.type==='game'}<div class="input-group"><label>ID de Steam<input pattern="[0-9]+" maxlength="10" bind:value={edit.steamId}></label><label>Minutos jugados<input type="number" min="0" max="100000" bind:value={edit.playMinutes}></label></div>{/if}
-       <div class="actions"><label class="check"><input type="checkbox" bind:checked={edit.archived}>Archivado</label>
-        <label class="check"><input type="checkbox" bind:checked={edit.favorite}>Favorito</label></div>
-      </details>
-      <label>Título<input required maxlength="300" bind:value={edit.title} readonly={['playnite','heronite'].includes(edit.provider)}></label>
-      <div class="input-group"><label>Año<input type="number" min="0" max="3000" bind:value={edit.year}></label><label>Estado<select bind:value={edit.status}>{#each stateOptions(edit.type) as [id,label]}<option value={id}>{label}</option>{/each}</select></label><label>Calificación<input type="number" min="0" max="10" bind:value={edit.score}></label></div>
-      {#if edit.description}<p class="muted description">{edit.description}</p>{/if}
-      {#if edit.type==='anime'}<label>Episodios vistos {edit.total?'de '+edit.total:''}<input type="number" min="0" max={edit.total||50000} bind:value={edit.watched}></label>{/if}
+       <div class="specific">
+        <h3>{{movie:'Película',anime:'Seguimiento de anime',series:'Temporadas y episodios',game:'Juego y biblioteca',book:'Lectura y edición',manga:'Capítulos y volúmenes'}[edit.type]}</h3>
+        {#if edit.newEpisodes}<strong class="kind">Nuevos episodios disponibles</strong>{/if}
+        {#if ['series','anime'].includes(edit.type)}<p>Al elegir «Terminada» se marcan los episodios estrenados. {edit.aired?'Última confirmación: '+edit.aired+'.':''}</p>{/if}
+        {#if ['series','anime'].includes(edit.type)}
+         <button type="button" class="small" disabled={finishing||!!busy} onclick={()=>changeStatus('finished')}>Marcar todos los estrenados</button>
+        {/if}
+        {#if edit.type==='movie'&&!edit.id&&edit.status==='finished'}<p>Se guardará como vista. Elige «Por ver» si quieres dejarla para después.</p>{/if}
+        {#if edit.type==='anime'}
+         <div class="input-group">
+          <label>Episodios vistos {edit.total?'de '+edit.total:''}<input type="number" min="0" max={edit.total||50000} oninput={()=>{edit.newEpisodes=false;if(edit.status==='finished')edit.status='watching';}} bind:value={edit.watched}></label>
+          {#if ['mal','anilist'].includes(edit.provider)}
+           <label>Estrenados (opcional)<input type="number" min="1" max="50000" placeholder="Automático" bind:value={edit.confirmedAired} oninput={()=>{if(edit.status==='finished')edit.status='watching';}}></label>
+          {:else}<label>Total estrenados<input type="number" min="0" max="50000" bind:value={edit.total}></label>{/if}
+         </div>
+        {/if}
       {#if edit.type==='manga'}
        <div class="actions">
         <label>Capítulos leídos {edit.totalChapters?'de '+edit.totalChapters:''}<input type="number" min="0" max={Math.max(edit.totalChapters||0,edit.chaptersRead||0)||100000} bind:value={edit.chaptersRead}></label>
         <label>Volúmenes leídos {edit.totalVolumes?'de '+edit.totalVolumes:''}<input type="number" min="0" max={Math.max(edit.totalVolumes||0,edit.volumesRead||0)||100000} bind:value={edit.volumesRead}></label>
        </div>
+       <div class="input-group"><label>Total de capítulos<input type="number" min="0" max="100000" bind:value={edit.totalChapters}></label><label>Total de volúmenes<input type="number" min="0" max="100000" bind:value={edit.totalVolumes}></label></div>
       {/if}
       {#if edit.type==='book'}
        <label>Autoría<input maxlength="400" value={edit.authors.join(', ')} onchange={e=>edit.authors=e.currentTarget.value.split(',').map(author=>author.trim()).filter(Boolean)}></label>
@@ -1125,13 +1223,13 @@
          </select></label>
          <label>Episodio<select aria-label="Episodio" bind:value={episodeChoice} disabled={seriesLoading||!episodes?.length||!!busy}>
           <option value={0}>Seleccionar</option>
-          {#each episodes||[] as ep (ep.number)}<option value={ep.number}>{ep.number}{ep.title?' · '+ep.title:''}{isWatched(edit,season,ep.number)?' · Visto':''}</option>{/each}
+          {#each episodes||[] as ep (ep.number)}<option value={ep.number} disabled={!released(ep,now)}>{ep.number}{ep.airDate?' · '+ep.airDate:''}{ep.title?' · '+ep.title:''}{isWatched(edit,season,ep.number)?' · Visto':''}</option>{/each}
          </select></label>
         </div>
         {#if seriesLoading}<p class="muted" role="status">Cargando episodios…</p>
         {:else if episodes&&!episodes.length}<p class="muted">Esta temporada aún tiene episodios sin publicar o sin registrar.</p>{/if}
         <div class="actions episode-actions">
-         <button type="button" class="small" disabled={!episodes?.some(ep=>!isWatched(edit,season,ep.number))} onclick={()=>{episodeChoice=episodes.find(ep=>!isWatched(edit,season,ep.number)).number;markSeries(true);}}>Marcar siguiente</button>
+         <button type="button" class="small" disabled={!episodes?.some(ep=>released(ep,now)&&!isWatched(edit,season,ep.number))} onclick={()=>{episodeChoice=episodes.find(ep=>released(ep,now)&&!isWatched(edit,season,ep.number)).number;markSeries(true);}}>Marcar siguiente</button>
          <button class="small" type="button" disabled={!episodeChoice||seriesLoading||!!busy} onclick={()=>markSeries(false)}>Marcar hasta aquí</button>
          <button class="small" type="button" disabled={!episodeChoice||seriesLoading||!!busy} onclick={()=>markSeries(true)}>{episodeChoice&&isWatched(edit,season,episodeChoice)?'Desmarcar solo este episodio':'Marcar solo este episodio'}</button>
         </div>
@@ -1143,11 +1241,50 @@
         {#if progress.lastSeason&&progress.lastSeason!==season}<label>Última temporada vista · T{progress.lastSeason}<output>{progress.counts[progress.lastSeason]} episodios</output></label>{/if}
        </div>
       {/if}
+
+        {#if ['movie','series','anime','manga'].includes(edit.type)}
+         <div class="input-group">
+          <label>{{movie:'Dirección',series:'Creación',anime:'Estudio',manga:'Mangaka'}[edit.type]}<input maxlength="160" bind:value={edit.creator}></label>
+          {#if edit.type!=='manga'}<label>{edit.type==='movie'?'Duración (min)':'Minutos por episodio'}<input type="number" min="0" bind:value={edit.duration}></label>{/if}
+         </div>
+        {/if}
+        {#if edit.type==='book'}<details class="extras"><summary>Audiolibro y préstamo</summary>
+         <div class="input-group">
+        <label>Duración en minutos<input type="number" min="0" bind:value={edit.duration}></label>
+          <label>Minuto de audiolibro<input type="number" min="0" bind:value={edit.audioPosition}></label>
+          <label>Prestado a<input maxlength="120" bind:value={edit.loan}></label>
+          <label>Devolución<input type="date" bind:value={edit.due}></label>
+         </div></details>{/if}
+      {#if edit.id}
+       <div class="item-header">
+        <div>
+         {#if edit.type==='game'}<small>{edit.sessions||0} sesiones · {edit.playMinutes||0} min · {date(edit.lastPlayed)}</small>{/if}
+         <div class="actions">
+          {#if edit.type==='game'&&!edit.running&&db.windows&&playniteCopy(edit)}<button type="button" class="small" onclick={()=>play(edit,'playnite')}>Iniciar con Playnite</button>{/if}
+          {#if edit.type==='game'&&(edit.steamId||edit.linkedFile||edit.running)}
+           <button type="button" class="primary" onclick={()=>play(edit)}>{edit.running?'Finalizar sesión':'▶ Jugar'}</button>
+           {#if !edit.running&&edit.steamId&&edit.linkedFile}<button type="button" class="small" onclick={()=>play(edit,true)}>Jugar con Steam</button>{/if}
+          {:else if edit.linkedFile}<button type="button" class="primary" onclick={()=>run('Abriendo',()=>call('open-media',edit.id))}>Abrir archivo</button>{/if}
+          <button type="button" class="small" onclick={()=>bindFile(edit)}>{edit.linkedFile?'Cambiar vínculo':edit.type==='game'?'Vincular ejecutable':'Vincular archivo'}</button>
+          {#if edit.linkedFile}<button type="button" class="text" onclick={()=>bindFile(edit,true)}>Desvincular</button>{/if}
+         </div>
+         {#if edit.linkedFile}<small>{edit.linkedFile}</small>{/if}
+        </div>
+       </div>
+      {/if}
+      {#if edit.type==='game'&&edit.id&&db.linux}
+       <details class="extra3"><summary>Elegir lanzador de Linux</summary>
+        <div class="actions"><select aria-label="Lanzador" bind:value={launcher}>
+         <option value="flatpak">Flatpak</option><option value="lutris">Lutris</option><option value="heroic">Heroic</option>
+        </select><input aria-label="ID de juego" bind:value={targetId} placeholder={launcher==='flatpak'?'org.ejemplo.Juego':launcher==='lutris'?'ID numérico':'legendary/ID del juego'}>
+        <button class="small" type="button" disabled={!targetId.trim()} onclick={bindLauncher}>Vincular</button></div>
+        <small>Reemplaza el vínculo local de esta ficha. Para Heroic usa legendary/ID, gog/ID o nile/ID.</small>
+       </details>
+      {/if}
       {#if edit.type==='game'}
        {@const info=edit.gameInfo}
        {@const platforms=info?.platforms?.length?info.platforms:[...new Set((edit.copies||[]).flatMap(copy=>copy.platforms))]}
        <div class="game-metadata">
-        {@render thumb(posterSrc(edit),'game',edit.title)}
         <dl>
          {#if info?.name&&info.name!==edit.title}<div><dt>Título en el catálogo</dt><dd>{info.name}</dd></div>{/if}
          {#if info?.edition}<div><dt>Edición</dt><dd>{info.edition}</dd></div>{/if}
@@ -1188,6 +1325,16 @@
         {/each}
        </details>
       {/if}
+
+       {#if edit.type==='game'}<details class="extras"><summary>Lanzamiento y precios</summary>
+        <div class="input-group">
+          <label>Preferir al iniciar<select bind:value={edit.preferredLauncher}><option value="auto">Automático</option><option value="local">Vínculo local</option><option value="steam">Steam</option>{#if db.windows}<option value="playnite">Playnite</option>{/if}</select></label>
+          <label>Importe pagado<input type="number" min="0" step="0.01" bind:value={edit.paid}></label>
+          <label>Moneda de compra<select bind:value={edit.purchaseCurrency}>{#each currencies as [code]}<option>{code}</option>{/each}</select></label>
+          <label>Precio objetivo · {edit.targetCurrency||db.settings.currency}<input type="number" min="0" step="0.01" bind:value={edit.targetPrice}></label>
+        </div>
+       {#if edit.type==='game'}<div class="input-group"><label>ID de Steam<input pattern="[0-9]+" maxlength="10" bind:value={edit.steamId}></label><label>Minutos jugados<input type="number" min="0" max="100000" readonly={!!edit.id} bind:value={edit.playMinutes}></label></div>{/if}
+       </details>{/if}
       {#if edit.id&&['anime','manga','series'].includes(edit.type)}
        {@const key=edit.type==='series'?season+'.'+episodeChoice:'0.'+partNumber}
        <details class="extras"><summary>Archivo por {edit.type==='manga'?'volumen':'episodio'} · {Object.keys(partFiles).length} vinculados</summary>
@@ -1204,28 +1351,21 @@
         {/if}
        </details>
       {/if}
-      <details class="extras"><summary>Seguimiento y datos adicionales</summary>
-       <div class="input-group">
-        <label>{edit.type==='movie'?'Dirección':'Autoría o estudio'}<input maxlength="160" bind:value={edit.creator}></label>
-        <label>Duración en minutos<input type="number" min="0" bind:value={edit.duration}></label>
-        {#if edit.type==='book'}
-          <label>Minuto de audiolibro<input type="number" min="0" bind:value={edit.audioPosition}></label>
-          <label>Prestado a<input maxlength="120" bind:value={edit.loan}></label>
-          <label>Devolución<input type="date" bind:value={edit.due}></label>
-        {/if}
-        {#if edit.type==='game'}
-          <label>Preferir al iniciar<select bind:value={edit.preferredLauncher}><option value="auto">Automático</option><option value="local">Vínculo local</option><option value="steam">Steam</option>{#if db.windows}<option value="playnite">Playnite</option>{/if}</select></label>
-          <label>Importe pagado<input type="number" min="0" step="0.01" bind:value={edit.paid}></label>
-          <label>Moneda de compra<select bind:value={edit.purchaseCurrency}>{#each currencies as [code]}<option>{code}</option>{/each}</select></label>
-          <label>Precio objetivo · {edit.targetCurrency||db.settings.currency}<input type="number" min="0" step="0.01" bind:value={edit.targetPrice}></label>{/if}
-       </div>
-       <label class="check"><input type="checkbox" bind:checked={edit.wishlist}>Lista de deseos</label>
+      {#if edit.description}<p class="muted description">{edit.description}</p>{/if}
+      <label>Notas<textarea rows="2" maxlength="4000" bind:value={edit.notes}></textarea></label>
+      <details class="extra3"><summary>Organización, estreno y etiquetas</summary>
+       <div class="input-group"><label>Franquicia<input maxlength="120" bind:value={edit.franchise}></label><label>Estreno<input type="date" bind:value={edit.releaseDate}></label></div>
+       <label>Etiquetas separadas por comas<input value={(edit.tags||[]).join(', ')} onchange={e=>edit.tags=e.currentTarget.value.split(',').map(x=>x.trim()).filter(Boolean)}></label>
+       <label>Otros títulos<input value={(edit.aliases||[]).join(', ')} onchange={e=>edit.aliases=e.currentTarget.value.split(',').map(x=>x.trim()).filter(Boolean)}></label>
+       <div class="actions"><label class="check"><input type="checkbox" bind:checked={edit.archived}>Archivado</label>
+        </div>
+      <div class="actions"><button type="button" class="small" onclick={()=>run('Cargando portada',async()=>{const poster=await call('poster-pick');if(poster&&edit)edit.customPoster=poster;})}>Elegir portada local</button>{#if edit.customPoster||edit.poster}<button class="text" type="button" onclick={()=>{edit.customPoster='';edit.poster='';}}>Quitar portada</button>{/if}</div>
        {#if edit.type!=='game'}<button type="button" class="small" onclick={()=>{if(confirm('¿Reiniciar el progreso? Se conserva la actividad anterior. Al guardar se sincronizará el cambio si corresponde.'))Object.assign(edit,{cycle:(edit.cycle||0)+1,status:'pending',watched:0,pagesRead:0,chaptersRead:0,volumesRead:0,audioPosition:0,episodeCounts:{},episodes:[],episodeOmissions:[],lastWatchedSeason:0});}}>Nuevo ciclo · {1+(edit.cycle||0)}</button>{/if}
       </details>
-      <label>Notas<textarea rows="2" maxlength="4000" bind:value={edit.notes}></textarea></label>
-      <div class="actions"><button type="button" class="small" onclick={()=>run('Cargando portada',async()=>{const poster=await call('poster-pick');if(poster&&edit)edit.customPoster=poster;})}>Elegir portada local</button>{#if edit.customPoster||edit.poster}<button class="text" type="button" onclick={()=>{edit.customPoster='';edit.poster='';}}>Quitar portada</button>{/if}</div>
       {#if edit.id&&db.lists.length&&listType(edit.type)}<fieldset><legend>Listas</legend>{#each db.lists as list}<label class="check"><input type="checkbox" checked={list.items.includes(edit.id)} onchange={()=>listToggle(list)}>{list.name}</label>{/each}</fieldset>{/if}
-      <div class="dialog-actions">{#if edit.id}<button class="text danger" type="button" onclick={remove}>Quitar ficha</button>{/if}<button class="primary" type="submit" disabled={!edit.title.trim()||!!busy}>Guardar ficha</button></div>
+       </div>
+      </div>
+      <div class="dialog-actions">{#if edit.id}<button class="text danger" type="button" onclick={remove}>Quitar ficha</button>{/if}<button class="primary" type="submit" title="Ctrl + S" disabled={finishing||!edit.title.trim()||!!busy}>Guardar ficha</button></div>
      </form>
     {:else if modal==='export'}
      <p>Elige qué quieres llevar a un respaldo JSON o mostrar en un catálogo HTML.</p>

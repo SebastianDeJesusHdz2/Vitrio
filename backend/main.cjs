@@ -304,7 +304,23 @@ function seriesSource({id, provider, externalId}) {
   if (item?.type !== 'series' || !['tmdb','tvmaze'].includes(item.provider) || !/^\d{1,15}$/.test(item.externalId)) throw Error('Serie de catálogo inválida.');
   return item;
 }
+const releases=require('./releases.cjs');
+let checkReleases;
+const episodic=item=>['anime','series'].includes(item.type);
+async function finish(item){
+  if(!episodic(item))throw Error('Tipo de ficha inválido.');
+  return releases.complete(item,await releases.available(api,item));
+}
 const handlers = {
+  'complete-preview':finish,
+  'check-releases':type=>checkReleases(type,true),
+  'score-set':({id,score})=>store.transaction(()=>{
+    const item=store.get('library',id);
+    if(!item||!Number.isInteger(score)||score<0||score>10)throw Error('Calificación inválida.');
+    const saved=store.saveItem({...item,score});
+    api.saveProgress(saved,item);
+    return saved.score;
+  }),
   snapshot,
   'session-edit':({id,at,minutes})=>store.transaction(()=>{
     const item=store.get('library',id);
@@ -330,34 +346,56 @@ const handlers = {
     await fsp.mkdir(dir,{recursive:true});
     return shell.openPath(dir);
   },
-  'bulk-edit':({ids,patch})=>store.transaction(()=>{
-    for (const id of new Set(ids)) {
+  'bulk-edit':async({ids,patch})=>{
+    const completed=new Map();
+    if(patch.status==='finished')for(const id of new Set(ids)){
       const item=store.get('library',id);
-      if (!item) continue;
-      const changes={};
-      for (const field of ['favorite','archived','franchise']) if (Object.hasOwn(patch,field)) changes[field]=patch[field];
-      if (patch.tag) changes.tags=[...(item.tags||[]),patch.tag];
-      if (patch.status) changes.status=patch.status;
-      const saved=store.saveItem(record({...item,...changes},item));
-      if (patch.status) api.saveProgress(saved,item);
+      if(item&&episodic(item))completed.set(id,await finish(item));
     }
-  }),
-  'item-save': (input) => store.transaction(() => {
-    input.touched=Date.now();
+    return store.transaction(()=>{
+      for (const id of new Set(ids)) {
+        const item=store.get('library',id);
+        if (!item) continue;
+        const changes={};
+        for (const field of ['favorite','archived','franchise']) if (Object.hasOwn(patch,field)) changes[field]=patch[field];
+        if (patch.tag) changes.tags=[...(item.tags||[]),patch.tag];
+        if (patch.status) changes.status=patch.status;
+        const done=completed.get(id);
+        if(done&&item.touched!==done.touched)throw Error('La ficha cambió. Repite la selección.');
+        const saved=store.saveItem(record({...(done||item),...changes},item));
+        if (patch.status) api.saveProgress(saved,item);
+      }
+    });
+  },
+  'item-save': async (input) => {
     const itemId=input.provider&&input.provider!=='manual'&&input.externalId?[input.type,input.provider,input.externalId].join(':'):input.id;
-    const previous = itemId && store.get('library',itemId);
-    if(previous&&input.type==='game'&&input.targetPrice===previous.targetPrice)input.targetCurrency=previous.targetCurrency;
-    else if(input.type==='game')input.targetCurrency=store.settings().currency;
-    if(input.summaryOnly)throw Error('Vuelve a abrir la ficha para editarla.');
-    input=record(input,previous);
-    if(previous?.type==='game'){
-      for(const key of ['sessions','lastPlayed','playMinutes'])input[key]=previous[key];
+    const original=itemId&&store.get('library',itemId);
+    if(input.type==='movie'&&!original&&!input.status)input.status='finished';
+    if(episodic(input)&&input.status==='finished'){
+      if(original?.status!=='finished'||input.finishRequested){
+        if(original?.newEpisodes&&!input.finishRequested)throw Error('Hay episodios nuevos. Vuelve a abrir la ficha.');
+        input=await finish(input);
+      }else if(!releases.supported(input)&&releases.hasNew(input,releases.localSnapshot(input))){
+        input.status='watching';input.newEpisodes=true;
+      }
     }
-    if (previous?.type==='game' && previous.steamId!==input.steamId) store.remove('config','online-cover:'+input.id);
-    const item = store.saveItem(input);
-    api.saveProgress(item, previous);
-    return item;
-  }),
+    return store.transaction(()=>{
+      const previous=itemId&&store.get('library',itemId);
+      if(episodic(input)&&previous?.touched!==original?.touched)throw Error('La ficha cambió. Vuelve a abrirla.');
+      input.touched=Date.now();
+      if(previous&&input.type==='game'&&input.targetPrice===previous.targetPrice)input.targetCurrency=previous.targetCurrency;
+      else if(input.type==='game')input.targetCurrency=store.settings().currency;
+      if(input.summaryOnly)throw Error('Vuelve a abrir la ficha para editarla.');
+      input=record(input,previous);
+      if(previous?.type==='game'){
+        for(const key of ['sessions','lastPlayed','playMinutes'])input[key]=previous[key];
+      }
+      if (previous?.type==='game' && previous.steamId!==input.steamId) store.remove('config','online-cover:'+input.id);
+      const item = store.saveItem(input);
+      api.saveProgress(item, previous);
+      return item;
+    });
+  },
   'trash-list':()=>store.db.prepare("SELECT id,data FROM config WHERE id GLOB 'trash:*'").all().map(row=>{
     const {item,at}=JSON.parse(row.data);
     return {id:row.id,title:item.title,type:item.type,at,executable:item.type==='game'&&!!JSON.parse(row.data).link};
@@ -678,14 +716,29 @@ async function createWindow(uiSession) {
 
       button('Cine').click();
       await until(() => document.querySelector('h1')?.textContent === 'Cine', 'Abre Cine');
-      button('En curso', document.querySelector('.filters')).click();
+      button('Viendo', document.querySelector('.filters')).click();
       await search('Otro nombre');
       await until(() => imageReady('.result .catalog-thumb img'), 'Miniatura de Cine');
       (await until(() => button('Agregar', document.querySelector('.result') ?? document), 'Resultado de Cine')).click();
-      (await until(() => button('Guardar ficha'), 'Ficha de Cine')).click();
+      await until(()=>document.querySelector('.sheet select[aria-label="Estado"]')?.value==='finished','Cine propone Vista');
+      const score=document.querySelector('[data-score]');
+      const wheel=(input,deltaY)=>input.dispatchEvent(new WheelEvent('wheel',{deltaY,bubbles:true,cancelable:true}));
+      wheel(score,100);
+      await until(()=>score.value==='10','Rueda de 0 a 10');
+      score.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
+      await until(()=>score.value==='0','Tecla de 10 a 0');
+      button('Guardar ficha').click();
       await until(() => openCard('Película de prueba'), 'La película debe aparecer sin cambiar de sección');
       await until(() => !document.querySelector('.toast')?.textContent.includes('Guardando'), 'Termina de guardar Cine');
 
+      const rate=document.querySelector('[aria-label="Calificar Película de prueba"]');
+      rate.click();
+      (await until(()=>button('9',document.querySelector('.score-menu')),'Calificación rápida')).click();
+      await until(()=>rate.textContent.includes('9'),'Nota actualizada en la tarjeta');
+      openCard('Película de prueba').click();
+      await until(()=>document.querySelector('[data-score]')?.value==='9','Nota persistente');
+      document.querySelector('.overlay').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+      await until(()=>!document.querySelector('.sheet'),'Cierre fuera de la ficha');
       button('Series').click();
       (await until(() => openCard('Serie de prueba'), 'Biblioteca de series')).click();
       const dialog = await until(() => document.querySelector('.dialog'),'Ficha de serie');
@@ -707,8 +760,10 @@ async function createWindow(uiSession) {
       await until(() => !document.querySelector('.dialog'), 'Guarda la serie');
       openCard('Serie de prueba').click();
       await until(() => document.querySelector('.dialog select[aria-label="Temporada"]')?.value === '2', 'Vuelve a abrir en la última temporada vista');
-      document.querySelector('.dialog button[aria-label="Cerrar"]').click();
-      await until(() => !document.querySelector('.toast')?.textContent.includes('Guardando'), 'Termina de guardar Series');
+      fill(document.querySelector('.sheet select[aria-label="Estado"]'),'finished','change');
+      await until(()=>[...document.querySelectorAll('.sheet output')].some(o=>o.value==='8'),'Terminar completa ambas temporadas');
+      button('Guardar ficha').click();
+      await until(()=>!document.querySelector('.sheet'),'Guarda serie completa');
 
       button('Anime').click();
       await until(() => button('Buscar en MyAnimeList'), 'Buscador de anime');
@@ -717,6 +772,10 @@ async function createWindow(uiSession) {
       await until(() => imageReady('.result .catalog-thumb img'), 'Miniatura de Anime');
       (await until(() => button('Agregar', document.querySelector('.result') ?? document), 'Resultado de MyAnimeList')).click();
       const watched = await until(() => [...document.querySelectorAll('.dialog label')].find((label) => label.textContent.includes('Episodios vistos'))?.querySelector('input'), 'Editor de progreso de anime');
+      fill(document.querySelector('.sheet select[aria-label="Estado"]'),'finished','change');
+      await until(()=>watched.value==='8','Terminar marca ocho de doce episodios previstos');
+      wheel(watched,100);
+      await until(()=>watched.value==='7','La rueda reduce el avance');
       fill(watched, '3');
       button('Guardar ficha').click();
       await until(() => button('Editar progreso'), 'Anime guardado desde el catálogo');
@@ -774,10 +833,9 @@ async function createWindow(uiSession) {
       fill(importPassword,pass);
       (await until(() => !button('Elegir archivo e importar')?.disabled && button('Elegir archivo e importar'),'Importa archivo cifrado')).click();
       await until(() => !document.querySelector('.dialog'),'Importó credenciales');
-      button('Estadísticas').click();
+      button('Resumen anual').click();
       (await until(()=>!button('Exportar resumen PNG')?.disabled&&button('Exportar resumen PNG'),'Resumen anual')).click();
       await until(()=>document.body.innerText.includes('Imagen guardada'),'Exportación de resumen');
-      button('Videojuegos').click();
       (await until(()=>button('Modo consola'),'Abrir modo consola')).click();
       await until(()=>document.querySelector('.console .chosen'),'Seleccionar juego');
       button('Buscar',document.querySelector('.console')).click();
@@ -800,6 +858,15 @@ app.whenReady().then(async () => {
   store = openStore(capture || smoke ? ':memory:' : path.join(dir,'library.sqlite'));
   secrets = credentials(dir);
   api = createApi(store,secrets,openExternal);
+  checkReleases=releases.scheduleReleases(store,api,libraryChanged);
+  if(!smoke&&!capture){
+    const scan=()=>{
+      if(!closing&&store.settings().autoEpisodes!==false)
+        for(const type of ['anime','series'])checkReleases(type).catch(console.error);
+    };
+    const start=setTimeout(scan,15000),timer=setInterval(scan,3600000);
+    app.once('before-quit',()=>{clearTimeout(start);clearInterval(timer);});
+  }
   discord=require('./presence.cjs').presence(store);
   desktop = require('./desktop.cjs').desktopActions({store,dialog,shell,window:()=>win,notify:libraryChanged,
     sessionChanged:sessions=>{if(!closing)discord.refresh(sessions);}
@@ -848,6 +915,7 @@ app.whenReady().then(async () => {
     };
     api.search = async (type) => ({ data:[{...sample[type],poster}] });
     const episodes = [1,2,3,4].map((number)=>({number,title:'Episodio '+number}));
+    api.animeAired=async()=>({data:8});
     api.seasons = async () => ({ data:[{number:1,episodes},{number:2,episodes}] });
     secrets.set('igdbClient','fixture-client');
     secrets.set('igdbSecret','fixture-secret');

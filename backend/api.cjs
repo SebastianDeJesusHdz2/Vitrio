@@ -11,6 +11,7 @@ const MAL_REDIRECT = 'http://127.0.0.1:34191/callback';
 const policy = {
   mal: { gap: 1000, quota: 400 }, tmdb: { gap: 500, quota: 500 }, omdb: { gap: 1000, quota: 200 },
   tvmaze: { gap: 1000, quota: 400 }, prices: { gap: 1000, quota: 400 }, exchange:{gap:1000,quota:3},
+  anilist:{gap:2200,quota:350},
   googlebooks:{gap:600,quota:200},
   cheapshark:{gap:1250,quota:105},
   igdb:{gap:1000,quota:80}, openlibrary:{gap:1200,quota:100},
@@ -199,42 +200,62 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
       }));
     });
   }
-  async function episodes(item, seasonValue) {
+  async function animeAired(item,fresh=false){
+    const external=Number(item.externalId);
+    if(!Number.isSafeInteger(external)||external<1)throw Error('Identificador de anime inválido.');
+    return cached('anilist','aired:'+item.provider+':'+external,6*hour,async()=>{
+      const field=item.provider==='mal'?'idMal':'id';
+      const response=await request('anilist','https://graphql.anilist.co',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({query:'query($id:Int!){Media('+field+':$id,type:ANIME){status episodes nextAiringEpisode{episode airingAt}}}',variables:{id:external}})
+      });
+      const media=response.data?.Media;
+      if(media?.status==='NOT_YET_RELEASED')return 0;
+      if(media?.status==='FINISHED'&&media.episodes>0)return media.episodes;
+      const next=media?.nextAiringEpisode;
+      if(next?.episode>0)return Math.max(0,next.episode-(next.airingAt*1000>Date.now()?1:0));
+      throw Error('No se pudo confirmar el último episodio. Introduce el número de episodios estrenados.');
+    },{fresh});
+  }
+  async function episodes(item, seasonValue, fresh=false) {
     const season = Number(seasonValue);
     if (!Number.isInteger(season) || season < 1 || season > 150) throw Error('Temporada inválida.');
     const external = item.externalId;
     if (!/^\d+$/.test(external)) return { data: [], stale: false };
     if (item.provider === 'tvmaze') {
-      const result = await cached('tvmaze', 'episodes:' + external, day, () => tvmaze('shows/' + external + '/episodes'));
-      return { ...result, data: result.data.filter((x) => x.season === season).map((x) => ({ number: x.number, title: x.name })) };
+      const result = await cached('tvmaze', 'episodes:' + external, 6*hour, () => tvmaze('shows/' + external + '/episodes'),{fresh});
+      return { ...result, data: result.data.filter((x) => x.season === season).map((x) => ({ number: x.number, title: x.name,airDate:x.airdate||null,airstamp:x.airstamp })) };
     }
     if (item.provider === 'tmdb') {
-      return cached('tmdb', 'episodes:' + external + ':' + season, day, async () => {
+      return cached('tmdb', 'episodes:v41:' + external + ':' + season, 6*hour, async () => {
         const result = await tmdb('tv/' + external + '/season/' + season);
-        return collection(result.episodes).map((x) => ({ number: x.episode_number, title: x.name }));
-      });
+        return collection(result.episodes).map((x) => ({ number: x.episode_number, title: x.name,airDate:x.air_date||null }));
+      },{fresh});
     }
     return { data: [], stale: false };
   }
-  async function seasons(item) {
+  async function seasons(item,fresh=false) {
     const external = item.externalId;
     if (!/^\d+$/.test(external)) return { data:[], stale:false };
     if (item.provider === 'tvmaze') {
-      const result = await cached('tvmaze', 'episodes:' + external, day, () => tvmaze('shows/' + external + '/episodes'));
+      const result = await cached('tvmaze', 'episodes:' + external, 6*hour, () => tvmaze('shows/' + external + '/episodes'),{fresh});
       const grouped = new Map();
-      for (const { season, number, name } of result.data) {
+      for (const { season, number, name,airdate,airstamp } of result.data) {
         if (!Number.isInteger(season) || season <= 0 || !Number.isInteger(number) || number <= 0) continue;
         if (!grouped.has(season)) grouped.set(season,[]);
-        grouped.get(season).push({ number, title:name });
+        grouped.get(season).push({ number, title:name,airDate:airdate||null,airstamp });
       }
       return { ...result, data:[...grouped].sort(([a],[b]) => a-b).map(([number, episodes]) => ({ number, episodes })) };
     }
     if (item.provider === 'tmdb') {
-      return cached('tmdb','seasons:' + external,day,async () => {
+      return cached('tmdb','seasons:v41:' + external,6*hour,async () => {
         const data = await tmdb('tv/' + external, {});
+        const last=data.last_episode_to_air;
+        const latest=last?.season_number>0&&last.episode_number>0&&last.air_date&&last.air_date<=new Date().toLocaleDateString('sv-SE')?
+          {season:last.season_number,number:last.episode_number}:null;
         return collection(data.seasons).filter((row) => Number.isInteger(row.season_number) && row.season_number > 0)
-          .map((row) => ({ number:row.season_number, count:row.episode_count })).sort((a,b) => a.number-b.number);
-      });
+          .map((row) => ({ number:row.season_number, count:row.episode_count,airDate:row.air_date||null,latest })).sort((a,b) => a.number-b.number);
+      },{fresh});
     }
     return { data:[], stale:false };
   }
@@ -493,7 +514,7 @@ function createApi(store, secrets, openLink, fetcher = globalThis.fetch) {
   return { review:(type)=> {
     if (!Object.hasOwn(malKinds,type)) throw Error('Categoría inválida.');
     return doSync(true,type,true);
-  }, credentials, account, authorization, search, seasons, episodes, prices, exchangeRates, sync, isSyncing:(type) => syncRunning.has(type), saveProgress, resolveConflict,
+  }, credentials, account, authorization, search, seasons, episodes, animeAired, prices, exchangeRates, sync, isSyncing:(type) => syncRunning.has(type), saveProgress, resolveConflict,
     bookEditions:extra.bookEditions, gameDetails:extra.gameDetails,
     gameSearch:createGameSearch({request,cached}),
     disconnect: () => { secrets.set('malToken', null); store.remove('config','malSync'); store.remove('config','malSync:manga'); },

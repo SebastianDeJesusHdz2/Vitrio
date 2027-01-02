@@ -26,11 +26,29 @@ Descarga el archivo para tu equipo en [GitHub Releases](https://github.com/Sebas
 
 | Sistema | Archivo | Pasos |
 | --- | --- | --- |
-| Windows x64 | `Vitrio-4.0.0-win-x64.exe` | Ejecuta el instalador para tu usuario para abrir Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
-| Debian o Ubuntu x64 | `Vitrio-4.0.0-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-4.0.0-linux-amd64.deb`. |
-| Otras distribuciones compatibles x64 | `Vitrio-4.0.0-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-4.0.0-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
+| Windows x64 | `Vitrio-4.1.0-win-x64.exe` | Ejecuta el instalador para tu usuario para abrir Vitrio desde Inicio. El instalador de esta versión viene sin firma comercial. En equipos con políticas que bloquean aplicaciones sin firma, se requieren los permisos del administrador. |
+| Debian o Ubuntu x64 | `Vitrio-4.1.0-linux-amd64.deb` | Abre el archivo con el gestor de paquetes o usa `sudo apt install ./Vitrio-4.1.0-linux-amd64.deb`. |
+| Otras distribuciones compatibles x64 | `Vitrio-4.1.0-linux-x86_64.AppImage` | Permite que se ejecute, con las propiedades del archivo o `chmod +x Vitrio-4.1.0-linux-x86_64.AppImage`, y ábrelo. Algunas distribuciones requieren FUSE. |
 
 Los instaladores incluyen el entorno de ejecución. Empieza desde una biblioteca vacía. Puedes crear fichas y listas y usar las exportaciones sin registrar ninguna cuenta.
+
+## Novedades de la versión 4.1.0
+
+**Modo consola** y **Resumen anual** están en la barra lateral y en **Inicio**. Inicio también ofrece acceso directo a mantenimiento, importación de bibliotecas y exportación.
+
+### Fichas y notas
+
+- La columna izquierda reúne portada, título, estado, año, calificación y favoritos. A la derecha verás sesiones y lanzadores de juegos, temporadas de series, episodios de anime, dirección y duración de películas, capítulos y volúmenes de manga o edición, lectura y préstamos de libros.
+- Guarda con **Ctrl + S**. Un clic en el fondo o **Esc** cierra la ficha y descarta cambios sin guardar. Las acciones inmediatas, como vincular un archivo, se conservan.
+- Pulsa **★ Calificar** en la tarjeta para guardar una nota directamente. En la ficha puedes pulsar un número, usar las flechas o mover la rueda. Bajar desde 0 da 10 y subir desde 10 da 0. El 0 quita la nota. Sobre los demás campos numéricos y selectores la rueda respeta los límites del control.
+- **Cine** propone **Vista** al agregar. Puedes cambiar a **Por ver** o **Viendo**. Se respetan los estados de las películas que ya tenías.
+
+### Estrenos y progreso
+
+- Al elegir **Terminada** en Series o Anime se marcan los episodios estrenados. Revisa la cifra y pulsa **Guardar ficha**. En las series manuales configura primero las temporadas con los episodios ya publicados. En anime puedes introducir una cantidad en **Estrenados** si falta el calendario.
+- **Buscar episodios nuevos** revisa fichas terminadas sin archivar. Si se detectan episodios pendientes, vuelve a **En curso** y conserva los vistos. Las series manuales se revisan al ampliar los conteos. Las temporadas de anime que el proveedor publica con otro identificador se agregan por separado.
+- Con Vitrio abierto, la revisión automática usa los identificadores de TVmaze o TMDB para series y consulta AniList para anime, incluido el de MyAnimeList. Reutiliza resultados durante seis horas y respeta el modo local y los límites de cada servicio. Puedes desactivarla en **Configuración → APIs → Detectar episodios nuevos**.
+- La biblioteca reutiliza el orden alfabético cuando solo cambias notas o progreso. El historial de actividad evita volver a sumar los capítulos anteriores al editar una ficha antigua.
 
 ## Novedades de la versión 4.0.0
 
@@ -65,7 +83,7 @@ Separa condiciones con espacios. Usa el signo `|` entre alternativas y el guion 
 
 ### Modo consola y resumen anual
 
-En **Videojuegos → Modo consola**, usa la cruceta o el stick izquierdo para elegir un juego. Pulsa A para jugar o terminar la sesión, Y para marcar un favorito y X para abrir el teclado virtual. Cambia de filtro con LB y RB, y de página con los gatillos. B vuelve atrás. Con teclado puedes usar las flechas, Intro, F, X, Q, E, Re Pág, Av Pág y Esc. Configura primero el lanzador en la ficha si el juego lo requiere. El modo consola usa la biblioteca local y funciona sin conexión.
+En **Modo consola**, usa la cruceta o el stick izquierdo para elegir un juego. Pulsa A para jugar o terminar la sesión, Y para marcar un favorito y X para abrir el teclado virtual. Cambia de filtro con LB y RB, y de página con los gatillos. B vuelve atrás. Con teclado puedes usar las flechas, Intro, F, X, Q, E, Re Pág, Av Pág y Esc. Configura primero el lanzador en la ficha si el juego lo requiere. El modo consola usa la biblioteca local y funciona sin conexión.
 
 En **Estadísticas → Tu año en Vitrio**, selecciona el año y pulsa **Exportar resumen PNG**. La imagen de 1200 × 1440 incluye días activos, obras, horas de juego, gráfica mensual y los tres títulos con más registros. Se guarda en el destino que elijas y puedes revisarla antes de compartirla.
 
@@ -172,6 +190,7 @@ Vitrio usa Svelte en `frontend/`, Electron y SQLite en `backend/` y el puente de
 
 ## Historial de versiones
 
+- **[4.1.0](https://github.com/SebastianDeJesusHdz2/Vitrio/releases/tag/v4.1.0)** · Fichas por categoría, calificación rápida y circular, controles con rueda, Cine en Vista, seguimiento de estrenos y accesos directos al modo consola y al resumen anual.
 - **4.0.0** · Modo consola, resumen anual exportable en PNG, importaciones externas, Google Books, Discord opcional, colecciones inteligentes y consultas avanzadas, vistas adicionales, inicio configurable, paginación de bibliotecas grandes, historial mensual y anual, recuperación de sesiones, seguimiento de precios y compras, archivos por episodio y volumen, préstamos, conflictos por campo, mantenimiento y respaldos comprimidos.
 - **3.0.0** · Inicio, navegación lateral, calendario, estadísticas, edición múltiple, progreso rápido, búsqueda global, revisión de MyAnimeList, reparación de portadas, lanzamiento y registro de sesiones, asistente de conexión, papelera y respaldos automáticos.
 

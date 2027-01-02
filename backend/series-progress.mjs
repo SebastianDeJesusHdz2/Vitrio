@@ -1,3 +1,9 @@
+export function released(ep,now=Date.now()){
+  if(ep.airstamp)return Date.parse(ep.airstamp)<=now;
+  if(ep.airDate===undefined)return true;
+  return /^\d{4}-\d{2}-\d{2}$/.test(ep.airDate)&&ep.airDate<=new Date(now).toLocaleDateString('sv-SE');
+}
+
 export function seriesProgress(item) {
   const counts = Object.fromEntries(Object.entries(item?.episodeCounts ?? {}).filter(([, count]) => count > 0));
   const omissions = new Set(item?.episodeOmissions);
